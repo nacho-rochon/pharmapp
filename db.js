@@ -7,6 +7,7 @@ const DB = (() => {
     trips: 'id',         // viajes (rendición de gastos)
     expenses: 'id',      // gastos de un viaje
     services: 'id',      // órdenes de service
+    problemas: 'id',     // problemas cargados a mano (sin orden de service)
     photos: 'id',        // fotos (tickets y hojas firmadas) + estado de subida a Drive
     settings: 'key'
   };
@@ -14,7 +15,7 @@ const DB = (() => {
   function open() {
     if (dbp) return dbp;
     dbp = new Promise((res, rej) => {
-      const r = indexedDB.open(NAME, 1);
+      const r = indexedDB.open(NAME, 2);
       r.onupgradeneeded = () => {
         const db = r.result;
         for (const [s, key] of Object.entries(STORES)) {

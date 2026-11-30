@@ -7,7 +7,7 @@ const Drive = (() => {
   const emit = () => listeners.forEach(f => f(state));
 
   function scriptCode(token, root) {
-    return `// Pharmapp – respaldo en Google Drive, envío por mail y registro de services en BASE COMUN (versión 3).
+    return `// Pharmapp – respaldo en Google Drive, envío por mail y registro de services y problemas en BASE COMUN (versión 4).
 // Pegá este código en script.google.com
 const TOKEN = '${token}';
 const ROOT = '${root || 'Pharmapp'}';
@@ -20,7 +20,8 @@ function doPost(e) {
   try {
     const req = JSON.parse(e.postData.contents);
     if (req.token !== TOKEN) return out({ ok: false, error: 'token' });
-    if (req.action === 'ping') return out({ ok: true, v: 3 });
+    if (req.action === 'ping') return out({ ok: true, v: 4 });
+    if (req.action === 'historial') return out({ ok: true, filas: leerHistorial(req.baseId) });
     if (req.action === 'indice') return out({ ok: true, equipos: leerIndice(req.baseId) });
     if (req.action === 'registro') return out(Object.assign({ ok: true }, registrarService(req.baseId, req.s)));
     if (req.action === 'mail') {
@@ -89,6 +90,15 @@ function leerIndice(baseId) {
   const c = k => h.findIndex(x => x.indexOf(k) === 0);
   const P = c('proveedor'), M = c('modelo'), A = c('otros'), T = c('tipo');
   return v.filter(r => r[P] && r[M]).map(r => ({ proveedor: String(r[P]).trim(), modelo: String(r[M]).trim(), alias: A >= 0 ? String(r[A]) : '', tipo: T >= 0 ? String(r[T]) : '' }));
+}
+// lista de problemas/services de la planilla HISTORIAL DE SERVICES (para la pestaña Problemas)
+function leerHistorial(baseId) {
+  const sh = SpreadsheetApp.open(historial(carpetaBase(baseId))).getSheets()[0];
+  const v = sh.getDataRange().getDisplayValues();
+  const h = v.shift();
+  const k = ['id', 'fecha', 'tecnico', 'sucursal', 'cliente', 'localidad', 'proveedor', 'modelo', 'serie', 'tipo', 'codigoError', 'problema', 'causa',
+    'tareas', 'piezas', 'tiempoTrabajo', 'traslado', 'estado', 'etiquetas', 'nota', 'registrado', 'actualizado'];
+  return v.filter(r => r[0]).map(r => { const o = {}; k.forEach((x, i) => { o[x] = r[i] || ''; }); return o; });
 }
 function historial(base) {
   let f = archivo(base, 'HISTORIAL DE SERVICES', MimeType.GOOGLE_SHEETS);
@@ -219,9 +229,10 @@ function out(o) {
   }
 
   const configured = cfg => !!(cfg && cfg.driveUrl && cfg.driveToken);
-  const viejo = e => /accion/.test(e.message) ? new Error('Hay que actualizar el script de Drive (versión 3) para guardar en BASE COMUN (Más → Ver configuración).') : e;
+  const viejo = e => /accion/.test(e.message) ? new Error('Hay que actualizar el script de Drive (versión 4) en Más → Ver configuración.') : e;
   const baseId = cfg => { const m = String(cfg.baseComun || '').match(/[-\w]{25,}/); return m ? m[0] : ''; };
   async function indice(cfg) { try { return (await call(cfg, { action: 'indice', baseId: baseId(cfg) })).equipos || []; } catch (e) { throw viejo(e); } }
+  async function historialRemoto(cfg) { try { return (await call(cfg, { action: 'historial', baseId: baseId(cfg) })).filas || []; } catch (e) { throw viejo(e); } }
   async function registro(cfg, s) { try { return await call(cfg, { action: 'registro', baseId: baseId(cfg), s }); } catch (e) { throw viejo(e); } }
 
   // describe(photo) -> { folder, name } lo resuelve la app según a qué pertenece la foto
@@ -254,5 +265,5 @@ function out(o) {
     }
   }
 
-  return { scriptCode, upload, sendMail, call, sync, configured, indice, registro, onChange: f => { listeners.add(f); f(state); }, state: () => state };
+  return { scriptCode, upload, sendMail, call, sync, configured, indice, registro, historial: historialRemoto, onChange: f => { listeners.add(f); f(state); }, state: () => state };
 })();

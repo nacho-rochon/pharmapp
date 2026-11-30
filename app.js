@@ -12,7 +12,8 @@
     ['MAR DEL PLATA', 464, 'TETAMANTI, ALENDE'], ['SANTA ROSA', 327, 'POLYMEDIC, LABSIS'], ['PEDRO LURO', 122, 'PRADERE']
   ];
   const S = { tab: 'dia', day: U.today(), tripId: null, period: null, cfg: null, urls: [], fillMissing: true, installEvt: null,
-    compDays: new Set(), indice: [], base: { pend: 0, busy: false, err: '', ok: null } };
+    compDays: new Set(), indice: [], base: { pend: 0, busy: false, err: '', ok: null },
+    hist: [], histAt: 0, histErr: '', pFiltro: 'pend', pQuery: '' };
 
   // ---------- utilidades de interfaz ----------
   function toast(msg, ms = 2600) {
@@ -530,25 +531,28 @@
   }
   let baseBusy = false;
   async function syncBase() {
-    const pend = (await DB.all('services')).filter(v => v.basePend && !v.baseOff).sort((a, b) => a.fecha.localeCompare(b.fecha));
+    const pend = (await DB.all('services')).filter(v => v.basePend && !v.baseOff).map(v => Object.assign(v, { _store: 'services' }))
+      .concat((await DB.all('problemas')).filter(v => v.basePend).map(v => Object.assign(v, { _store: 'problemas' })))
+      .sort((a, b) => a.fecha.localeCompare(b.fecha));
     S.base.pend = pend.length;
     if (baseBusy || !pend.length || !Drive.configured(S.cfg) || !navigator.onLine) return;
     baseBusy = true; S.base.err = '';
     try {
       for (const v of pend) {
         const payload = { id: v.id, fecha: v.fecha, tecnico: S.cfg.empleado || '', sucursal: S.cfg.sucursal || '', cliente: v.cliente || '', localidad: v.localidad || '',
-          proveedor: v.marca || '', modelo: v.modelo || '', serie: v.serie || '', tipo: v.tipo || '', codigoError: v.codigoError || '', problema: v.problema || '',
+          proveedor: v.marca || '', modelo: v.modelo || '', serie: v.serie || '', tipo: v.tipo || (v._store === 'problemas' ? 'Problema reportado' : ''), codigoError: v.codigoError || '', problema: v.problema || '',
           causa: v.causa || '', tareas: v.tareas || '', piezas: v.piezas || '', tiempoTrabajo: v.tiempoTrabajo || '', traslado: v.traslado || '',
           estado: U.estadoDe(v), etiquetas: v.etiquetas || '', observaciones: v.observaciones || '', anotar: true, actualizacion: !!v.baseNota };
         const r = await Drive.registro(S.cfg, payload);
-        const cur = await DB.get('services', v.id); if (!cur) continue;
+        const cur = await DB.get(v._store, v.id); if (!cur) continue;
         if (baseSig(cur) === v.baseSigPend) cur.basePend = false; // si la editaste mientras subía, queda para la próxima
         Object.assign(cur, { baseSig: v.baseSigPend, baseAt: Date.now(), baseFila: r.fila, baseNota: r.nota || cur.baseNota || '' });
-        await DB.put('services', cur);
+        delete cur._store; await DB.put(v._store, cur);
         S.base.pend = Math.max(0, S.base.pend - 1);
         if (r.indice) S.cfg.lastIndice = 0; // se agregó un equipo al INDICE: refrescar la lista
       }
       S.base.ok = new Date();
+      if (pend.length) S.histAt = 0; // hubo cambios: refrescar la lista de Problemas
     } catch (e) { S.base.err = e.message || String(e); }
     finally { baseBusy = false; }
   }
@@ -631,11 +635,12 @@
       tiempoTrabajo: val('sTT'), tiempoViaje: traslado === 'Asistencia virtual' ? '' : val('sTV') });
     if (!v.fecha) return toast('Poné la fecha');
     const quiere = document.getElementById('sBase').checked;
-    if (quiere && (!v.problema || !v.tareas)) {
-      if (!ask('Para guardarlo en BASE COMUN hace falta al menos el síntoma y la solución.\n\n¿Guardar la orden igual, sin mandarla a BASE COMUN por ahora?')) return;
+    const conSol = v.tareas || estado !== 'Resuelto'; // un problema pendiente se puede mandar sin solución
+    if (quiere && (!v.problema || !conSol)) {
+      if (!ask('Para guardarlo en BASE COMUN hace falta al menos el síntoma (y la solución si está resuelto).\n\n¿Guardar la orden igual, sin mandarla a BASE COMUN por ahora?')) return;
     }
     v.baseOff = !quiere;
-    const listo = quiere && v.problema && v.tareas;
+    const listo = quiere && v.problema && conSol;
     if (listo && baseSig(v) !== v.baseSig) { v.basePend = true; v.baseSigPend = baseSig(v); }
     if (!listo) v.basePend = false;
     const hadPhotos = (serviceForm.existing || []).length + pendingPhotos.length > 0;
@@ -652,6 +657,91 @@
       for (const p of await photosOf(v.id)) { const d = await describePhoto(p); const n = d ? d.name : p.id + '.jpg'; folder.file(n, p.blob); names[v.id].push(n); }
     }
     folder.file(U.safe(title) + '.xlsx', await XL.buildServices({ services: svcs, title, photoNames: names }));
+  }
+
+  // =====================================================================
+  // PESTAÑA PROBLEMAS: todos los problemas (órdenes + cargados a mano + HISTORIAL de BASE COMUN)
+  // =====================================================================
+  const resuelto = p => norm(p.estado) === 'resuelto';
+  async function loadHist() { const x = await DB.get('settings', 'historial'); S.hist = x ? x.value : []; }
+  async function refreshHist(force) {
+    if (!Drive.configured(S.cfg) || !navigator.onLine) return false;
+    if (!force && Date.now() - S.histAt < 10 * 60e3) return false;
+    try {
+      S.hist = await Drive.historial(S.cfg); S.histAt = Date.now(); S.histErr = '';
+      await DB.put('settings', { key: 'historial', value: S.hist });
+      return true;
+    } catch (e) { S.histErr = e.message; S.histAt = Date.now(); return true; }
+  }
+  async function problemItems() {
+    const out = new Map();
+    for (const h of S.hist) if (h.problema) out.set(h.id, Object.assign({ src: 'hist', marca: h.proveedor }, h));
+    for (const v of await DB.all('services')) if (v.problema) out.set(v.id, Object.assign({}, v, { src: 'service', estado: U.estadoDe(v) }));
+    for (const p of await DB.all('problemas')) out.set(p.id, Object.assign({}, p, { src: 'problema' }));
+    return [...out.values()].sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''));
+  }
+  function problemListHTML() {
+    const q = norm(S.pQuery).split(/\s+/).filter(Boolean);
+    const L = (S.pItems || []).filter(p => (S.pFiltro === 'todos' || (S.pFiltro === 'pend' ? !resuelto(p) : resuelto(p))) &&
+      (!q.length || q.every(w => norm([p.cliente, p.localidad, p.marca, p.modelo, p.serie, p.codigoError, p.problema, p.causa, p.tareas, p.etiquetas].join(' ')).includes(w))));
+    if (!L.length) return '<div class="empty">No hay problemas para mostrar con este filtro.</div>';
+    return `<div class="card"><ul class="list">${L.map(p => `<li class="${resuelto(p) ? 'pok' : 'ppend'}" data-act="openProblema" data-src="${p.src}" data-id="${E(p.id)}">
+      <div class="grow"><div class="t">${resuelto(p) ? '🟢' : '🟡'} ${E([p.modelo || p.equipo, p.cliente].filter(Boolean).join(' · ') || 'Sin equipo')}</div>
+      <div class="s">${E(/^\d{4}-\d\d-\d\d$/.test(p.fecha || '') ? U.ddmm(p.fecha) : (p.fecha || ''))} · ${E(p.estado || '')}${p.codigoError ? ' · ' + E(p.codigoError) : ''} · ${E(String(p.problema).slice(0, 90))}</div></div>›</li>`).join('')}</ul></div>`;
+  }
+  async function viewProblemas() {
+    S.pItems = await problemItems();
+    const nP = S.pItems.filter(p => !resuelto(p)).length, nR = S.pItems.length - nP;
+    let h = `<h2>Problemas</h2>
+      <div class="kpis"><div class="kpi"><b>🟡 ${nP}</b><span>pendientes</span></div><div class="kpi"><b>🟢 ${nR}</b><span>resueltos</span></div><div class="kpi"><b>${S.pItems.length}</b><span>en total</span></div></div>
+      <div class="btns"><button class="btn pri big" data-act="newProblema">➕ Nuevo problema</button></div>
+      <div class="seg" style="margin-top:12px">${[['pend', '🟡 Pendientes'], ['res', '🟢 Resueltos'], ['todos', 'Todos']].map(([k, l]) => `<button data-act="pFiltro" data-v="${k}" class="${S.pFiltro === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <input id="pSearch" type="search" value="${E(S.pQuery)}" placeholder="Buscar: cliente, equipo, error, glucosa…" style="margin-top:10px">`;
+    if (S.histErr) h += `<div class="banner warn" style="margin-top:10px">⚠️ ${E(S.histErr)}</div>`;
+    else if (!Drive.configured(S.cfg)) h += '<div class="mute small" style="margin-top:8px">Conectá Drive (pestaña Más) para ver también los problemas de BASE COMUN.</div>';
+    h += `<div id="pList" style="margin-top:10px">${problemListHTML()}</div>
+      <div class="mute small" style="text-align:center">${S.histAt ? 'Lista de BASE COMUN actualizada ' + new Date(S.histAt).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' }) : 'Sin datos de BASE COMUN todavía'} · <a href="#" data-act="histNow">actualizar</a></div>`;
+    return h;
+  }
+  async function problemaForm(p, src) {
+    p = p || { fecha: U.today(), estado: 'Pendiente' };
+    const cl = await clients(); const opts = clientOptions(cl);
+    const provs = [...new Set(S.indice.map(e => e.proveedor))], mods = [...new Set(S.indice.map(e => e.modelo))];
+    const est = p.estado && U.ESTADOS.includes(p.estado) ? p.estado : 'Pendiente';
+    openSheet(p.id ? 'Problema' : 'Nuevo problema', `
+      ${src === 'hist' ? '<div class="banner ok">📚 Está en BASE COMUN. Si lo editás, se actualiza la fila del historial y en NOTAS queda una entrada nueva de "actualización".</div>' : ''}
+      <label>Fecha</label><input type="date" id="pFecha" value="${E(p.fecha || U.today())}">
+      <label>Cliente</label><input id="pCli" list="plCli" value="${E(p.cliente || '')}"><datalist id="plCli">${opts.map(o => `<option value="${E(o.nombre)}">${E(o.localidad)}</option>`).join('')}</datalist>
+      <label>Localidad</label><input id="pLoc" value="${E(p.localidad || '')}">
+      <div class="grid2"><div><label>Marca / proveedor</label><input id="pMarca" list="plMarca" value="${E(p.marca || p.proveedor || '')}"></div>
+      <div><label>Modelo</label><input id="pModelo" list="plModelo" value="${E(p.modelo || '')}"></div></div>
+      <datalist id="plMarca">${provs.map(x => `<option value="${E(x)}">`).join('')}</datalist><datalist id="plModelo">${mods.map(x => `<option value="${E(x)}">`).join('')}</datalist>
+      <label>Nº de serie</label><input id="pSerie" value="${E(p.serie || '')}">
+      <label>Código de error / mensaje</label><input id="pCod" value="${E(p.codigoError || '')}">
+      <label>Síntoma / problema</label><textarea id="pProb">${E(p.problema || '')}</textarea>
+      <label>Causa encontrada</label><textarea id="pCausa" style="min-height:50px">${E(p.causa || '')}</textarea>
+      <label>Solución aplicada</label><textarea id="pTar">${E(p.tareas || '')}</textarea>
+      <label>Repuestos / consumibles</label><input id="pPie" value="${E(p.piezas || '')}">
+      <label>Estado</label><div class="seg" id="pEst">${U.ESTADOS.map(x => `<button data-act="pickSeg" data-v="${x}" class="${x === est ? 'on' : ''}">${x}</button>`).join('')}</div>
+      <label>Etiquetas</label><input id="pEtq" value="${E(p.etiquetas || '')}" placeholder="#E14 #fluidica">
+      ${p.nota || p.baseNota ? `<div class="mute small" style="margin-top:8px">📚 <a href="${E(p.nota || p.baseNota)}" target="_blank" rel="noopener">Ver notas del equipo</a></div>` : ''}
+      <div class="btns"><button class="btn pri big" data-act="saveProblema" data-id="${E(p.id || '')}" data-src="${src || ''}">${p.id ? 'Guardar cambios' : 'Guardar problema'}</button>
+      ${src === 'problema' ? `<button class="btn bad" data-act="delProblema" data-id="${E(p.id)}">Borrar del celu</button>` : ''}</div>`);
+  }
+  async function saveProblema(id, src) {
+    const est = document.querySelector('#pEst .on');
+    let p = (id && await DB.get('problemas', id)) || null;
+    if (!p && id && src === 'hist') { const h = S.hist.find(x => x.id === id) || {}; p = { id, baseNota: h.nota || '', baseAt: Date.now(), created: Date.now() }; }
+    if (!p) p = { id: 'P-' + DB.id(), created: Date.now() };
+    Object.assign(p, { fecha: val('pFecha'), cliente: val('pCli'), localidad: val('pLoc'), marca: val('pMarca'), modelo: val('pModelo'), serie: val('pSerie'),
+      codigoError: val('pCod'), problema: val('pProb'), causa: val('pCausa'), tareas: val('pTar'), piezas: val('pPie'), etiquetas: val('pEtq'),
+      estado: est ? est.dataset.v : 'Pendiente' });
+    if (!p.problema) return toast('Escribí el síntoma o problema');
+    if (p.estado === 'Resuelto' && !p.tareas) return toast('Para marcarlo resuelto, escribí la solución');
+    const o = oficial(p.marca, p.modelo); if (o) { p.marca = o.proveedor; p.modelo = o.modelo; }
+    if (baseSig(p) !== p.baseSig) { p.basePend = true; p.baseSigPend = baseSig(p); }
+    await DB.put('problemas', p);
+    closeSheet(); toast(p.estado === 'Resuelto' ? '🟢 Guardado como resuelto' : '🟡 Guardado como pendiente'); syncSoon(300); render();
   }
 
   // =====================================================================
@@ -750,7 +840,7 @@
       <button class="btn ghost" data-act="baseOld">Mandar también los services que cargué antes</button>` : ''}</div></div>`;
     h += `<h2>Copia de seguridad</h2><div class="card"><div class="mute small">Todo se guarda en este celu. Además de Drive, podés bajar una copia de tus datos (sin fotos) o restaurarla en otro celu.</div>
       <div class="btns two"><button class="btn" data-act="exportJson">⬇️ Exportar datos</button><button class="btn" data-act="importJson">⬆️ Restaurar</button></div></div>
-      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v11 · funciona sin internet</div>`;
+      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v12 · funciona sin internet</div>`;
     return h;
   }
   async function clientForm(id) {
@@ -857,10 +947,12 @@
     S.compDays = new Set((await DB.all('photos')).filter(p => p.kind === 'estudio' && p.refId).map(p => p.refId.slice(4)));
     S.tripTras = {}; for (const t of await DB.all('trips')) if (t.traslado) S.tripTras[t.id] = t.traslado;
     document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab));
-    const v = { dia: viewDia, viajes: viewViajes, services: viewServices, mes: viewMes, mas: viewMas }[S.tab];
+    const v = { dia: viewDia, viajes: viewViajes, services: viewServices, problemas: viewProblemas, mes: viewMes, mas: viewMas }[S.tab];
     try { $('#view').innerHTML = await v(); } catch (e) { console.error(e); $('#view').innerHTML = `<div class="banner bad">Error: ${E(e.message)}</div>`; }
     const dp = $('#dayPick'); if (dp) dp.onchange = () => { if (dp.value) { S.day = dp.value; render(); } };
     const fm = $('#fillMissing'); if (fm) fm.onchange = () => { S.fillMissing = fm.checked; render(); };
+    const ps = $('#pSearch'); if (ps) ps.oninput = () => { S.pQuery = ps.value; $('#pList').innerHTML = problemListHTML(); };
+    if (S.tab === 'problemas') refreshHist(false).then(ch => { if (ch && S.tab === 'problemas') render(); });
     Drive.sync && paintPill(Drive.state());
   }
   async function refreshThumbs(existingGetter) {
@@ -939,6 +1031,17 @@
       for (const v of list) { v.basePend = true; v.baseSigPend = baseSig(v); await DB.put('services', v); }
       syncBase().then(render); toast('Mandando…'); render();
     },
+    newProblema: () => problemaForm(null, ''),
+    openProblema: async el => {
+      const id = el.dataset.id, src = el.dataset.src;
+      if (src === 'service') { currentRefId = id; return serviceForm(await DB.get('services', id)); }
+      const p = src === 'problema' ? await DB.get('problemas', id) : S.hist.find(x => x.id === id);
+      problemaForm(p, src);
+    },
+    saveProblema: el => saveProblema(el.dataset.id, el.dataset.src),
+    delProblema: async el => { if (!ask('¿Borrar este problema del celu? (si ya se mandó, en BASE COMUN queda)')) return; await DB.del('problemas', el.dataset.id); closeSheet(); render(); },
+    pFiltro: el => { S.pFiltro = el.dataset.v; render(); },
+    histNow: async () => { if (!navigator.onLine) return toast('Sin internet'); toast('Actualizando…'); await refreshHist(true); render(); },
     pickSeg: el => { el.parentElement.querySelectorAll('button').forEach(c => c.classList.remove('on')); el.classList.add('on'); },
     perPrev: () => { S.period = U.shiftPeriod(S.period, -1); render(); },
     perNext: () => { S.period = U.shiftPeriod(S.period, 1); render(); },
@@ -1059,6 +1162,7 @@
     if (!(await DB.all('clients')).length) for (const [localidad, km, clientes] of SEED_CLIENTS) await DB.put('clients', { id: DB.id(), localidad, km, clientes });
     Drive.onChange(paintPill);
     await loadIndice();
+    await loadHist();
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     if ('serviceWorker' in navigator && location.protocol !== 'file:') {
       const hadCtrl = !!navigator.serviceWorker.controller;

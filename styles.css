@@ -90,3 +90,8 @@ pre.code{white-space:pre-wrap;word-break:break-all;background:#fff;border:1px so
 .list li .grow .status{display:inline-block;margin-top:3px}
 .list li.rf{background:#fdecea;margin:0 -14px;padding-left:14px;padding-right:14px;border-left:4px solid #c0392b}
 .card.rf{border-left:5px solid #c0392b}
+
+/* pestaña Problemas: verde resuelto, amarillo pendiente */
+.list li.pok{background:#e9f7ef;margin:0 -14px;padding-left:14px;padding-right:14px;border-left:4px solid #1d8a4e}
+.list li.ppend{background:#fff6d6;margin:0 -14px;padding-left:14px;padding-right:14px;border-left:4px solid #d4a106}
+.tabs button{font-size:11px}
