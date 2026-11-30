@@ -57,7 +57,7 @@ function probarMail() {
 function probarBase() {
   const base = carpetaBase('');
   const h = historial(base);
-  Logger.log('BASE COMUN OK: ' + base.getName() + ' · historial: ' + h.getParent().getUrl());
+  Logger.log('BASE COMUN OK: ' + base.getName() + ' · historial: ' + h.getUrl());
 }
 
 // ---------- BASE COMUN (según "00 - GUIA DE LA BASE COMUN") ----------
