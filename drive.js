@@ -7,7 +7,8 @@ const Drive = (() => {
   const emit = () => listeners.forEach(f => f(state));
 
   function scriptCode(token, root) {
-    return `// Pharmapp – respaldo en Google Drive y envío por mail (versión 2). Pegá este código en script.google.com
+    return `// Pharmapp – respaldo en Google Drive, envío por mail y registro de services en BASE COMUN (versión 3).
+// Pegá este código en script.google.com
 const TOKEN = '${token}';
 const ROOT = '${root || 'Pharmapp'}';
 
@@ -19,7 +20,9 @@ function doPost(e) {
   try {
     const req = JSON.parse(e.postData.contents);
     if (req.token !== TOKEN) return out({ ok: false, error: 'token' });
-    if (req.action === 'ping') return out({ ok: true, v: 2 });
+    if (req.action === 'ping') return out({ ok: true, v: 3 });
+    if (req.action === 'indice') return out({ ok: true, equipos: leerIndice(req.baseId) });
+    if (req.action === 'registro') return out(Object.assign({ ok: true }, registrarService(req.baseId, req.s)));
     if (req.action === 'mail') {
       const att = Utilities.newBlob(Utilities.base64Decode(req.data), req.mime, req.name);
       MailApp.sendEmail({ to: req.to, subject: req.subject, body: req.body, attachments: [att] });
@@ -48,6 +51,122 @@ function doPost(e) {
 // Ejecutar una vez desde el editor (▶ Ejecutar) para dar el permiso de mail: te manda un mail de prueba a vos.
 function probarMail() {
   MailApp.sendEmail(Session.getEffectiveUser().getEmail(), 'Pharmapp: prueba de envío', 'Si te llegó este mail, Pharmapp ya puede mandar archivos.');
+}
+
+// Ejecutar una vez desde el editor (▶ Ejecutar) para dar permiso a BASE COMUN (planillas y documentos).
+function probarBase() {
+  const base = carpetaBase('');
+  const h = historial(base);
+  Logger.log('BASE COMUN OK: ' + base.getName() + ' · historial: ' + h.getParent().getUrl());
+}
+
+// ---------- BASE COMUN (según "00 - GUIA DE LA BASE COMUN") ----------
+const HIST_COLS = ['ID', 'Fecha', 'Técnico', 'Sucursal', 'Cliente', 'Localidad', 'Proveedor', 'Modelo', 'N° de serie', 'Tipo de servicio',
+  'Código de error', 'Síntoma', 'Causa', 'Solución aplicada', 'Repuestos o consumibles', 'Tiempo de trabajo', 'Medio de traslado',
+  'Estado', 'Etiquetas', 'Nota', 'Registrado', 'Actualizado'];
+
+function carpetaBase(id) {
+  if (id) return DriveApp.getFolderById(id);
+  const it = DriveApp.getFoldersByName('BASE COMUN');
+  if (!it.hasNext()) throw new Error('No encuentro la carpeta BASE COMUN en tu Drive');
+  return it.next();
+}
+function hijo(folder, nombre, crear) {
+  const it = folder.getFoldersByName(nombre);
+  if (it.hasNext()) return it.next();
+  return crear ? folder.createFolder(nombre) : null;
+}
+function archivo(folder, nombre, mime) {
+  const it = folder.getFilesByType(mime);
+  while (it.hasNext()) { const f = it.next(); if (f.getName() === nombre) return f; }
+  return null;
+}
+function leerIndice(baseId) {
+  const f = archivo(carpetaBase(baseId), 'INDICE DE EQUIPOS', MimeType.GOOGLE_SHEETS);
+  if (!f) return [];
+  const v = SpreadsheetApp.open(f).getSheets()[0].getDataRange().getValues();
+  const h = v.shift().map(x => String(x).toLowerCase());
+  const c = k => h.findIndex(x => x.indexOf(k) === 0);
+  const P = c('proveedor'), M = c('modelo'), A = c('otros'), T = c('tipo');
+  return v.filter(r => r[P] && r[M]).map(r => ({ proveedor: String(r[P]).trim(), modelo: String(r[M]).trim(), alias: A >= 0 ? String(r[A]) : '', tipo: T >= 0 ? String(r[T]) : '' }));
+}
+function historial(base) {
+  let f = archivo(base, 'HISTORIAL DE SERVICES', MimeType.GOOGLE_SHEETS);
+  if (!f) {
+    const ss = SpreadsheetApp.create('HISTORIAL DE SERVICES');
+    const sh = ss.getSheets()[0]; sh.setName('Services');
+    sh.getRange(1, 1, 1, HIST_COLS.length).setValues([HIST_COLS]).setFontWeight('bold').setBackground('#0b5cab').setFontColor('#ffffff');
+    sh.setFrozenRows(1);
+    f = DriveApp.getFileById(ss.getId()); f.moveTo(base);
+  }
+  return f;
+}
+// agrega el modelo al INDICE si no está (regla 4 de la guía)
+function alIndice(base, s) {
+  const f = archivo(base, 'INDICE DE EQUIPOS', MimeType.GOOGLE_SHEETS);
+  if (!f || !s.proveedor || !s.modelo) return false;
+  const sh = SpreadsheetApp.open(f).getSheets()[0];
+  const v = sh.getDataRange().getValues();
+  const h = v[0].map(x => String(x).toLowerCase());
+  const P = h.findIndex(x => x.indexOf('proveedor') === 0), M = h.findIndex(x => x.indexOf('modelo') === 0);
+  const norm = x => String(x).trim().toLowerCase();
+  if (v.some((r, i) => i > 0 && norm(r[P]) === norm(s.proveedor) && norm(r[M]) === norm(s.modelo))) return false;
+  const row = h.map(() => '');
+  row[P] = s.proveedor; row[M] = s.modelo;
+  const N = h.findIndex(x => x.indexOf('carpeta') === 0); if (N >= 0) row[N] = 'NOTAS/' + s.proveedor + '/';
+  const O = h.findIndex(x => x.indexOf('observ') === 0); if (O >= 0) row[O] = 'Agregado desde Pharmapp el ' + s.fecha + ' (revisar nombre)';
+  sh.appendRow(row);
+  return true;
+}
+// nota nueva arriba de todo en NOTAS/<Proveedor>/Notas - <Modelo>; nunca borra ni pisa
+function anotar(base, s) {
+  const prov = hijo(hijo(base, 'NOTAS', true), s.proveedor, true);
+  const nombre = 'Notas - ' + s.modelo;
+  let f = archivo(prov, nombre, MimeType.GOOGLE_DOCS), doc;
+  if (!f) {
+    doc = DocumentApp.create(nombre);
+    doc.getBody().getParagraphs()[0].setText(nombre).setHeading(DocumentApp.ParagraphHeading.TITLE);
+    doc.getBody().appendParagraph('Equipo: ' + s.proveedor + ' / ' + s.modelo + '. Entradas de la más nueva a la más vieja.');
+    doc.saveAndClose();
+    f = DriveApp.getFileById(doc.getId()); f.moveTo(prov);
+  }
+  doc = DocumentApp.openById(f.getId());
+  const body = doc.getBody();
+  let i = 0; // después del título y la línea de presentación
+  while (i < body.getNumChildren() && i < 2 && body.getChild(i).getType() === DocumentApp.ElementType.PARAGRAPH &&
+    body.getChild(i).asParagraph().getHeading() !== DocumentApp.ParagraphHeading.HEADING2) i++;
+  const d = x => (x && String(x).trim()) ? String(x).trim() : '—';
+  const tit = s.fecha + ' — ' + (s.codigoError ? s.codigoError + ' · ' : '') + d(s.problema).split('\\n')[0].slice(0, 80) + (s.actualizacion ? ' (actualización)' : '');
+  const lineas = [
+    'Equipo: ' + s.proveedor + ' / ' + s.modelo, 'N° de serie: ' + d(s.serie), 'Cliente: ' + d(s.cliente),
+    'Código de error / mensaje: ' + d(s.codigoError), 'Síntoma: ' + d(s.problema), 'Causa encontrada: ' + d(s.causa),
+    'Solución aplicada: ' + d(s.tareas), 'Repuestos o consumibles usados: ' + d(s.piezas), 'Tiempo de trabajo: ' + d(s.tiempoTrabajo),
+    'Estado: ' + d(s.estado), 'Fuente: service en app Pharmapp (' + s.fecha + ', ' + d(s.tecnico) + ', ID ' + s.id + ')',
+    'Relacionado con: ' + (s.actualizacion ? 'entrada anterior del mismo service (ID ' + s.id + ')' : '—') + (s.observaciones ? '. Obs.: ' + s.observaciones : ''),
+    'Etiquetas: ' + d(s.etiquetas)
+  ];
+  body.insertParagraph(i, tit).setHeading(DocumentApp.ParagraphHeading.HEADING2);
+  lineas.forEach((l, k) => body.insertListItem(i + 1 + k, l).setGlyphType(DocumentApp.GlyphType.BULLET));
+  body.insertParagraph(i + 1 + lineas.length, '');
+  doc.saveAndClose();
+  return f.getUrl();
+}
+function registrarService(baseId, s) {
+  const base = carpetaBase(baseId);
+  let nota = '', indice = false;
+  if (s.proveedor && s.modelo) { indice = alIndice(base, s); if (s.anotar) nota = anotar(base, s); }
+  const sh = SpreadsheetApp.open(historial(base)).getSheets()[0];
+  const ahora = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm');
+  const ids = sh.getRange(1, 1, Math.max(1, sh.getLastRow()), 1).getValues().map(r => String(r[0]));
+  let fila = ids.indexOf(String(s.id)) + 1;
+  const prev = fila > 0 ? sh.getRange(fila, 1, 1, HIST_COLS.length).getValues()[0] : null;
+  const val = [s.id, s.fecha, s.tecnico, s.sucursal, s.cliente, s.localidad, s.proveedor, s.modelo, s.serie, s.tipo, s.codigoError,
+    s.problema, s.causa, s.tareas, s.piezas, s.tiempoTrabajo, s.traslado, s.estado, s.etiquetas,
+    nota || (prev ? prev[19] : ''), prev ? prev[20] : ahora, ahora].map(x => x == null ? '' : x);
+  if (fila > 0) sh.getRange(fila, 1, 1, val.length).setValues([val]);
+  else { sh.appendRow(val); fila = sh.getLastRow(); }
+  sh.getRange(fila, 2).setNumberFormat('@');
+  return { nota: nota, fila: fila, indice: indice };
 }
 
 function getFolder(path) {
@@ -100,6 +219,10 @@ function out(o) {
   }
 
   const configured = cfg => !!(cfg && cfg.driveUrl && cfg.driveToken);
+  const viejo = e => /accion/.test(e.message) ? new Error('Hay que actualizar el script de Drive (versión 3) para guardar en BASE COMUN (Más → Ver configuración).') : e;
+  const baseId = cfg => { const m = String(cfg.baseComun || '').match(/[-\w]{25,}/); return m ? m[0] : ''; };
+  async function indice(cfg) { try { return (await call(cfg, { action: 'indice', baseId: baseId(cfg) })).equipos || []; } catch (e) { throw viejo(e); } }
+  async function registro(cfg, s) { try { return await call(cfg, { action: 'registro', baseId: baseId(cfg), s }); } catch (e) { throw viejo(e); } }
 
   // describe(photo) -> { folder, name } lo resuelve la app según a qué pertenece la foto
   async function sync(cfg, describe, backupData) {
@@ -131,5 +254,5 @@ function out(o) {
     }
   }
 
-  return { scriptCode, upload, sendMail, call, sync, configured, onChange: f => { listeners.add(f); f(state); }, state: () => state };
+  return { scriptCode, upload, sendMail, call, sync, configured, indice, registro, onChange: f => { listeners.add(f); f(state); }, state: () => state };
 })();

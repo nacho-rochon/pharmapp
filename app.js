@@ -5,13 +5,14 @@
   const DEF_CFG = {
     empleado: '', mailTo: 'servicebb@pharmacorp.com.ar', sector: 'SERVICIO TECNICO', sucursal: 'Bahia Blanca', sucursalCorta: 'BB',
     inicio: '08:00', fin: '16:00', cierre: 25, prefijoExtra: true,
-    driveUrl: '', driveToken: '', driveRoot: 'Pharmapp', lastBackup: ''
+    driveUrl: '', driveToken: '', driveRoot: 'Pharmapp', lastBackup: '', baseComun: '', lastIndice: 0
   };
   const SEED_CLIENTS = [
     ['BAHIA BLANCA', 0, 'TALLER'], ['VIEDMA', 278, 'RUF'], ['OLAVARRIA', 298, 'HOSP CURA'],
     ['MAR DEL PLATA', 464, 'TETAMANTI, ALENDE'], ['SANTA ROSA', 327, 'POLYMEDIC, LABSIS'], ['PEDRO LURO', 122, 'PRADERE']
   ];
-  const S = { tab: 'dia', day: U.today(), tripId: null, period: null, cfg: null, urls: [], fillMissing: true, installEvt: null };
+  const S = { tab: 'dia', day: U.today(), tripId: null, period: null, cfg: null, urls: [], fillMissing: true, installEvt: null,
+    compDays: new Set(), indice: [], base: { pend: 0, busy: false, err: '', ok: null } };
 
   // ---------- utilidades de interfaz ----------
   function toast(msg, ms = 2600) {
@@ -128,7 +129,10 @@
     return out;
   }
   let syncTimer;
-  function syncSoon(ms = 1500) { clearTimeout(syncTimer); syncTimer = setTimeout(() => Drive.sync(S.cfg, describePhoto, backupData), ms); }
+  function syncSoon(ms = 1500) {
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(async () => { await Drive.sync(S.cfg, describePhoto, backupData); await syncBase(); await refreshIndice(false); }, ms);
+  }
 
   // ---------- estado de Drive en la cabecera ----------
   function paintPill(st) {
@@ -144,8 +148,10 @@
   // PESTAÑA DÍA
   // =====================================================================
   // Color de un día en las listas: lila si estuvo de viaje u otra localidad, naranja si hizo horas extra
+  const faltaComp = (rec, s) => rec && rec.tipo === 'estudio' && !S.compDays.has(s);
   function dayClass(rec, s) {
     if (!rec) return '';
+    if (faltaComp(rec, s)) return 'rf';
     const T = U.TIPOS[rec.tipo] || {};
     if (T.viaje) return 'rv';
     if (U.calcDay(rec, s, S.cfg).extra > 0) return 'rx';
@@ -154,6 +160,7 @@
   function dayStatus(rec, s) {
     if (!rec) return U.isWeekend(s) ? '<span class="status libre">fin de semana</span>' : (s <= U.today() ? '<span class="status falta">sin cargar</span>' : '<span class="status libre">—</span>');
     const t = U.TIPOS[rec.tipo] || U.TIPOS.normal;
+    if (faltaComp(rec, s)) return `<span class="status falta">${E(t.label)} · falta comprobante</span>`;
     const { inicio, fin } = U.times(rec);
     const hs = inicio && fin ? ` ${inicio}–${fin}` : '';
     const ex = U.calcDay(rec, s, S.cfg).extra;
@@ -195,10 +202,11 @@
       const T = U.TIPOS[rec.tipo] || {};
       h += `<div class="card ${dayClass(rec, s)}">${dayStatus(rec, s)}
         ${T.viaje ? `<div style="margin-top:8px"><b>${rec.tipo === 'regreso' ? 'Volviendo desde ' : rec.tipo === 'viaje' ? 'Hacia ' : rec.tipo === 'idavuelta' ? 'Ida y vuelta a ' : ''}${E(rec.localidad || '')}</b> ${rec.km && rec.tipo !== 'otra' ? `· ${kmTxt(rec)}` : ''} ${rec.cliente ? `· ${E(rec.cliente)}` : ''}
+          ${rec.traslado || (rec.tripId && S.tripTras && S.tripTras[rec.tripId]) ? `<div class="mute small">🚘 ${E(rec.traslado || S.tripTras[rec.tripId])}</div>` : ''}
           ${U.VIAJA.includes(rec.tipo) ? `<div class="mute small">Salida ${E(rec.salida || '—')} · Llegada ${E(rec.llegada || '—')}</div>` : ''}</div>` : ''}
         ${calc.extra > 0 ? `<div style="margin-top:8px" class="status extra">+${U.fmtHs(calc.extra)} hs extra</div>` : ''}
         ${rec.obs ? `<div style="margin-top:8px">${E(rec.obs)}</div>` : ''}
-        ${rec.tipo === 'estudio' ? `<div class="thumbs">${thumbsHTML(ph, []).replace(/<button class="x"[^>]*>×<\/button>/g, '')}</div>${ph.length ? '' : '<div class="banner warn" style="margin:8px 0 0">Falta la foto del comprobante de la universidad.</div>'}` : ''}
+        ${rec.tipo === 'estudio' ? `<div class="thumbs">${thumbsHTML(ph, []).replace(/<button class="x"[^>]*>×<\/button>/g, '')}</div>${ph.length ? '' : '<div class="banner bad" style="margin:8px 0 0">⚠️ Falta la foto del comprobante de la universidad. <a href="#" data-act="editDay">Cargarla</a></div>'}` : ''}
         <div class="btns two"><button class="btn" data-act="editDay">✏️ Editar</button><button class="btn bad" data-act="delDay">Borrar</button></div></div>`;
     }
     h += `<h3>Services de este día</h3><div class="card">${svcs.length ? `<ul class="list">${svcs.map(v => `<li data-act="editService" data-id="${v.id}"><div class="grow"><div class="t">${E(v.cliente || 'Sin cliente')}</div><div class="s">${E([v.equipo, v.tipo].filter(Boolean).join(' · '))}</div></div>›</li>`).join('')}</ul>` : '<div class="mute">Ninguno todavía.</div>'}
@@ -226,7 +234,7 @@
     const openTrips = (await trips()).filter(x => x.estado !== 'cerrado' || (x.desde <= s && (x.hasta || x.desde) >= s));
     const r = Object.assign({ inicio: S.cfg.inicio, fin: S.cfg.fin }, rec);
     // si viene de otro tipo, sugerimos la localidad del día anterior (útil para "otra localidad" y "regreso")
-    if (!rec.localidad) { const prev = await DB.get('days', U.addDays(s, -1)); if (prev && prev.localidad) { r.localidad = prev.localidad; r.km = prev.km; r.cliente = prev.cliente; r.tripId = prev.tripId; } }
+    if (!rec.localidad) { const prev = await DB.get('days', U.addDays(s, -1)); if (prev && prev.localidad) { r.localidad = prev.localidad; r.km = prev.km; r.cliente = prev.cliente; r.tripId = prev.tripId; r.traslado = prev.traslado; } }
     currentRefId = 'day:' + s;
     const ph = await photosOf(currentRefId);
     pendingPhotos = [];
@@ -235,6 +243,7 @@
       <select id="dTipo">${Object.entries(U.TIPOS).map(([k, v]) => `<option value="${k}" ${k === t ? 'selected' : ''}>${v.label}</option>`).join('')}</select>
       <div id="dViaje">
         ${openTrips.length ? `<label>Viaje (rendición de gastos)</label><select id="dTrip"><option value="">— ninguno —</option>${openTrips.map(x => `<option value="${x.id}" ${x.id === r.tripId ? 'selected' : ''}>${E(tripName(x))}</option>`).join('')}</select>` : ''}
+        <label>Medio de traslado</label><select id="dTras"><option value="">— elegir —</option>${U.TRASLADO_VIAJE.map(x => `<option ${x === (r.traslado || (openTrips.find(y => y.id === r.tripId) || {}).traslado) ? 'selected' : ''}>${x}</option>`).join('')}</select>
         <label id="dLocLbl">Localidad</label><select id="dLoc"><option value="">— elegir —</option>${cl.map(c => `<option value="${E(c.localidad)}" data-km="${c.km ?? ''}" ${c.localidad === r.localidad ? 'selected' : ''}>${E(c.localidad)} (${c.km ?? '?'} km)</option>`).join('')}
           ${r.localidad && !cl.some(c => c.localidad === r.localidad) ? `<option selected>${E(r.localidad)}</option>` : ''}</select>
         <div class="grid2"><div id="dKmBox"><label id="dKmLbl">Km</label><input inputmode="numeric" id="dKm" value="${E(r.km ?? '')}"></div>
@@ -288,6 +297,7 @@
         const x = await DB.get('trips', tr.value); if (!x) return;
         if (x.localidad) { box.querySelector('#dLoc').value = x.localidad; box.querySelector('#dLoc').dispatchEvent(new Event('change')); }
         if (x.cliente) box.querySelector('#dCli').value = x.cliente;
+        if (x.traslado) box.querySelector('#dTras').value = x.traslado;
       };
       upd();
     });
@@ -305,7 +315,7 @@
       if (!rec.inicio || !rec.fin) return toast('Completá inicio y fin de jornada');
     }
     if (T.viaje) {
-      Object.assign(rec, { localidad: val('dLoc'), cliente: val('dCli'), tripId: val('dTrip') || null });
+      Object.assign(rec, { localidad: val('dLoc'), cliente: val('dCli'), tripId: val('dTrip') || null, traslado: val('dTras') });
       if (!rec.localidad) return toast('Elegí la localidad');
     }
     await DB.put('days', rec);
@@ -328,7 +338,7 @@
     const row = t => {
       const tot = ex.filter(e => e.tripId === t.id).reduce((a, e) => a + (Number(e.monto) || 0), 0);
       return `<li data-act="openTrip" data-id="${t.id}"><div class="grow"><div class="t">${E(tripName(t))}</div>
-        <div class="s">${U.ddmm(t.desde)}${t.hasta && t.hasta !== t.desde ? ' al ' + U.ddmm(t.hasta) : ''} · ${t.estado === 'cerrado' ? 'terminado' : 'en curso'}${t.saldoIda == null ? ' · ⚠️ falta saldo' : ''}</div></div>
+        <div class="s">${U.ddmm(t.desde)}${t.hasta && t.hasta !== t.desde ? ' al ' + U.ddmm(t.hasta) : ''}${t.traslado ? ' · ' + E(t.traslado) : ''} · ${t.estado === 'cerrado' ? 'terminado' : 'en curso'}${t.saldoIda == null ? ' · ⚠️ falta saldo' : ''}</div></div>
         <span class="amount">${U.money(tot)}</span></li>`;
     };
     const open = list.filter(t => t.estado !== 'cerrado'), done = list.filter(t => t.estado === 'cerrado');
@@ -345,6 +355,7 @@
       <label>Motivo (equipo / cliente)</label><input id="tMot" placeholder="Ej: AU700 Cura" value="${E(t.motivo || '')}">
       <label>Lugar de viaje</label><select id="tLoc"><option value="">— elegir —</option>${cl.map(c => `<option ${c.localidad === t.localidad ? 'selected' : ''}>${E(c.localidad)}</option>`).join('')}
         ${t.localidad && !cl.some(c => c.localidad === t.localidad) ? `<option selected>${E(t.localidad)}</option>` : ''}</select>
+      <label>Medio de traslado</label><select id="tTras"><option value="">— elegir —</option>${U.TRASLADO_VIAJE.map(x => `<option ${x === t.traslado ? 'selected' : ''}>${x}</option>`).join('')}</select>
       <label>Cliente</label><input id="tCli" list="tlCli" value="${E(t.cliente || '')}"><datalist id="tlCli">${opts.map(o => `<option value="${E(o.nombre)}">${E(o.localidad)}</option>`).join('')}</datalist>
       <div class="grid2"><div><label>Desde</label><input type="date" id="tDes" value="${E(t.desde)}"></div><div><label>Hasta</label><input type="date" id="tHas" value="${E(t.hasta || t.desde)}"></div></div>
       <label>💳 Saldo VISA al salir ($)</label><input inputmode="decimal" id="tSal" placeholder="Ej: 333969,17" value="${t.saldoIda ?? ''}">
@@ -354,7 +365,7 @@
   }
   async function saveTrip(id) {
     const t = (id && await DB.get('trips', id)) || { id: DB.id(), estado: 'abierto', created: Date.now() };
-    Object.assign(t, { motivo: val('tMot'), localidad: val('tLoc'), cliente: val('tCli'), desde: val('tDes'), hasta: val('tHas') || val('tDes'), saldoIda: U.num(val('tSal')) });
+    Object.assign(t, { motivo: val('tMot'), localidad: val('tLoc'), traslado: val('tTras'), cliente: val('tCli'), desde: val('tDes'), hasta: val('tHas') || val('tDes'), saldoIda: U.num(val('tSal')) });
     if (!t.desde) return toast('Poné la fecha del viaje');
     if (t.hasta < t.desde) t.hasta = t.desde;
     await DB.put('trips', t); closeSheet();
@@ -371,7 +382,7 @@
     const pers = ex.filter(e => e.medio !== 'visa').reduce((a, e) => a + (Number(e.monto) || 0), 0);
     const esperado = t.saldoIda != null ? t.saldoIda - visa : null;
     let h = `<button class="btn ghost" data-act="backTrips" style="width:auto;min-height:36px;padding:6px 12px">‹ Viajes</button>
-      <h2>${E(tripName(t))}</h2><div class="mute">${U.ddmmyy(t.desde)}${t.hasta && t.hasta !== t.desde ? ' al ' + U.ddmmyy(t.hasta) : ''}${t.cliente ? ' · ' + E(t.cliente) : ''} · <a href="#" data-act="editTrip" data-id="${id}">editar</a></div>`;
+      <h2>${E(tripName(t))}</h2><div class="mute">${U.ddmmyy(t.desde)}${t.hasta && t.hasta !== t.desde ? ' al ' + U.ddmmyy(t.hasta) : ''}${t.cliente ? ' · ' + E(t.cliente) : ''}${t.traslado ? ' · 🚘 ' + E(t.traslado) : ''} · <a href="#" data-act="editTrip" data-id="${id}">editar</a></div>`;
     if (t.saldoIda == null) h += `<div class="banner warn" style="margin-top:10px">💳 <b>Falta el saldo de la VISA al salir.</b> Anotalo antes de gastar. <button class="btn pri" style="margin-top:8px" data-act="editTrip" data-id="${id}">Anotar saldo</button></div>`;
     h += `<div class="card" style="margin-top:10px"><div class="grid2">
       <div><div class="mute small">Saldo al ir</div><b>${t.saldoIda != null ? U.money(t.saldoIda) : '—'}</b></div>
@@ -447,7 +458,7 @@
       const old = await DB.get('days', s);
       if (old && old.tipo !== 'normal') continue; // no pisamos lo que ya cargaste a mano
       const tipo = t.desde === fin ? 'idavuelta' : s === t.desde ? 'viaje' : (s === fin ? 'regreso' : 'otra');
-      const rec = { date: s, tipo, localidad: t.localidad, cliente: t.cliente || '', tripId: id, obs: old ? old.obs || '' : '', updated: Date.now() };
+      const rec = { date: s, tipo, localidad: t.localidad, cliente: t.cliente || '', tripId: id, traslado: t.traslado || '', obs: old ? old.obs || '' : '', updated: Date.now() };
       if (tipo === 'otra') Object.assign(rec, { inicio: S.cfg.inicio, fin: S.cfg.fin });
       else if (tipo === 'idavuelta') Object.assign(rec, { km: cl && cl.km != null ? cl.km * 2 : null, kmBase: cl ? cl.km : null, salida: S.cfg.inicio, llegada: '' });
       else Object.assign(rec, { km: cl ? cl.km : null, salida: tipo === 'viaje' ? S.cfg.inicio : '', llegada: tipo === 'viaje' ? S.cfg.fin : '' });
@@ -489,48 +500,120 @@
       h += `<h3>${P.mesFin} ${P.year} <span class="mute small">(${vs.length})</span></h3><div class="card"><ul class="list">${vs.map(v => {
         const ph = photos.filter(p => p.refId === v.id);
         return `<li data-act="editService" data-id="${v.id}"><div class="grow"><div class="t">${E(v.cliente || 'Sin cliente')} · ${E(v.equipo || '')}</div>
-          <div class="s">${U.ddmm(v.fecha)} · ${E(v.tipo || '')} · ${ph.length ? `📷 ${ph.length} ${ph.every(p => p.synced) ? '☁️' : '⏳'}` : '⚠️ sin foto firmada'}</div></div>›</li>`;
+          <div class="s">${U.ddmm(v.fecha)} · ${E(v.tipo || '')}${v.traslado ? ' · ' + E(v.traslado) : ''} · ${baseIcon(v)} ${ph.length ? `📷 ${ph.length} ${ph.every(p => p.synced) ? '☁️' : '⏳'}` : '⚠️ sin foto firmada'}</div></div>›</li>`;
       }).join('')}</ul></div>`;
     }
     return h;
   }
+  // ---------- registro técnico en BASE COMUN ----------
+  // campos que, si cambian, se vuelven a mandar (en NOTAS queda una entrada nueva de "actualización")
+  const BASE_KEYS = ['fecha', 'cliente', 'localidad', 'marca', 'modelo', 'serie', 'tipo', 'codigoError', 'problema', 'causa', 'tareas', 'piezas', 'estado', 'etiquetas', 'tiempoTrabajo', 'traslado'];
+  const baseSig = v => JSON.stringify(BASE_KEYS.map(k => v[k] || ''));
+  const baseIcon = v => v.baseOff ? '' : v.basePend ? '⏳📚' : v.baseAt ? '📚' : '';
+  const norm = x => String(x || '').trim().toLowerCase();
+  // busca en el INDICE DE EQUIPOS por modelo o alias → nombres oficiales
+  function oficial(marca, modelo) {
+    const m = norm(modelo); if (!m) return null;
+    const cand = S.indice.filter(e => norm(e.modelo) === m || String(e.alias || '').split(',').map(norm).includes(m));
+    return cand.find(e => !marca || norm(e.proveedor) === norm(marca)) || (cand.length === 1 ? cand[0] : null);
+  }
+  async function loadIndice() { const x = await DB.get('settings', 'indice'); S.indice = x ? x.value : []; }
+  async function refreshIndice(force) {
+    if (!Drive.configured(S.cfg) || !navigator.onLine) return;
+    if (!force && Date.now() - (S.cfg.lastIndice || 0) < 864e5) return;
+    try {
+      S.indice = await Drive.indice(S.cfg);
+      await DB.put('settings', { key: 'indice', value: S.indice });
+      S.cfg.lastIndice = Date.now(); await saveCfg();
+      if (force) toast(`Lista de equipos actualizada: ${S.indice.length} modelo(s) en el INDICE ✓`);
+    } catch (e) { if (force) toast('No se pudo leer el INDICE: ' + e.message, 6000); }
+  }
+  let baseBusy = false;
+  async function syncBase() {
+    const pend = (await DB.all('services')).filter(v => v.basePend && !v.baseOff).sort((a, b) => a.fecha.localeCompare(b.fecha));
+    S.base.pend = pend.length;
+    if (baseBusy || !pend.length || !Drive.configured(S.cfg) || !navigator.onLine) return;
+    baseBusy = true; S.base.err = '';
+    try {
+      for (const v of pend) {
+        const payload = { id: v.id, fecha: v.fecha, tecnico: S.cfg.empleado || '', sucursal: S.cfg.sucursal || '', cliente: v.cliente || '', localidad: v.localidad || '',
+          proveedor: v.marca || '', modelo: v.modelo || '', serie: v.serie || '', tipo: v.tipo || '', codigoError: v.codigoError || '', problema: v.problema || '',
+          causa: v.causa || '', tareas: v.tareas || '', piezas: v.piezas || '', tiempoTrabajo: v.tiempoTrabajo || '', traslado: v.traslado || '',
+          estado: U.estadoDe(v), etiquetas: v.etiquetas || '', observaciones: v.observaciones || '', anotar: true, actualizacion: !!v.baseNota };
+        const r = await Drive.registro(S.cfg, payload);
+        const cur = await DB.get('services', v.id); if (!cur) continue;
+        if (baseSig(cur) === v.baseSigPend) cur.basePend = false; // si la editaste mientras subía, queda para la próxima
+        Object.assign(cur, { baseSig: v.baseSigPend, baseAt: Date.now(), baseFila: r.fila, baseNota: r.nota || cur.baseNota || '' });
+        await DB.put('services', cur);
+        S.base.pend = Math.max(0, S.base.pend - 1);
+        if (r.indice) S.cfg.lastIndice = 0; // se agregó un equipo al INDICE: refrescar la lista
+      }
+      S.base.ok = new Date();
+    } catch (e) { S.base.err = e.message || String(e); }
+    finally { baseBusy = false; }
+  }
+
   async function serviceForm(v, preset = {}) {
     const cl = await clients();
     const opts = clientOptions(cl);
     const all = await DB.all('services');
     const uniq = k => [...new Set(all.map(x => x[k]).filter(Boolean))];
     const tr = await trips();
-    v = v || Object.assign({ fecha: U.today(), solucion: 'SI', tipo: '' }, preset);
+    v = v || Object.assign({ fecha: U.today(), tipo: '', estado: 'Resuelto' }, preset);
     if (!v.id && v.tripId) { const t = tr.find(x => x.id === v.tripId); if (t) { v.cliente = v.cliente || t.cliente || ''; v.localidad = v.localidad || t.localidad || ''; } }
     const existing = v.id ? await photosOf(v.id) : [];
+    const est = U.estadoDe(v);
+    const provs = [...new Set(S.indice.map(e => e.proveedor).concat(uniq('marca')))];
+    const mods = [...new Set(S.indice.map(e => e.modelo).concat(uniq('modelo')))];
+    const baseOn = !v.baseOff;
     pendingPhotos = [];
     openSheet(v.id ? 'Orden de service' : 'Nueva orden de service', `
       <div class="grid2"><div><label>Fecha</label><input type="date" id="sFecha" value="${E(v.fecha)}"></div>
       <div><label>Viaje</label><select id="sTrip"><option value="">— ninguno —</option>${tr.slice(0, 30).map(t => `<option value="${t.id}" ${t.id === v.tripId ? 'selected' : ''}>${E(tripName(t))} ${U.ddmm(t.desde)}</option>`).join('')}</select></div></div>
+      <label>Medio de traslado</label><div class="seg" id="sTras">${U.TRASLADO_SERVICE.map(x => `<button data-act="pickTras" data-v="${x}" class="${x === v.traslado ? 'on' : ''}">${x}</button>`).join('')}</div>
       <label>Cliente</label><input id="sCli" list="slCli" value="${E(v.cliente || '')}"><datalist id="slCli">${opts.map(o => `<option value="${E(o.nombre)}">${E(o.localidad)}</option>`).join('')}</datalist>
       <label>Localidad</label><input id="sLoc" list="slLoc" value="${E(v.localidad || '')}"><datalist id="slLoc">${cl.map(c => `<option value="${E(c.localidad)}">`).join('')}</datalist>
       <div class="grid2"><div><label>Equipo</label><input id="sEq" list="slEq" value="${E(v.equipo || '')}" placeholder="AU700"></div>
-      <div><label>Marca</label><input id="sMarca" list="slMarca" value="${E(v.marca || '')}"></div>
+      <div><label>Marca / proveedor</label><input id="sMarca" list="slMarca" value="${E(v.marca || '')}"></div>
       <div><label>Modelo</label><input id="sModelo" list="slModelo" value="${E(v.modelo || '')}"></div>
       <div><label>Nº de Serie</label><input id="sSerie" list="slSerie" value="${E(v.serie || '')}"></div></div>
-      <datalist id="slEq">${uniq('equipo').map(x => `<option value="${E(x)}">`).join('')}</datalist><datalist id="slMarca">${uniq('marca').map(x => `<option value="${E(x)}">`).join('')}</datalist>
-      <datalist id="slModelo">${uniq('modelo').map(x => `<option value="${E(x)}">`).join('')}</datalist><datalist id="slSerie">${uniq('serie').map(x => `<option value="${E(x)}">`).join('')}</datalist>
+      <div id="sIdxHint" class="mute small" style="margin-top:4px"></div>
+      <datalist id="slEq">${uniq('equipo').map(x => `<option value="${E(x)}">`).join('')}</datalist><datalist id="slMarca">${provs.map(x => `<option value="${E(x)}">`).join('')}</datalist>
+      <datalist id="slModelo">${mods.map(x => `<option value="${E(x)}">`).join('')}</datalist><datalist id="slSerie">${uniq('serie').map(x => `<option value="${E(x)}">`).join('')}</datalist>
       <label>Tipo de servicio</label><select id="sTipo"><option value="">— elegir —</option>${U.TIPOS_SERVICE.map(x => `<option ${x === v.tipo ? 'selected' : ''}>${x}</option>`).join('')}</select>
-      <label>Descripción del problema</label><textarea id="sProb">${E(v.problema || '')}</textarea>
-      <label>Tareas realizadas</label><textarea id="sTar">${E(v.tareas || '')}</textarea>
+      <h3 style="margin:18px 0 4px">🔧 Error y solución</h3>
+      <div class="mute small">Queda en el historial de BASE COMUN para buscar después qué se hizo en cada equipo. Sin datos de pacientes.</div>
+      <label>Código de error / mensaje</label><input id="sCod" value="${E(v.codigoError || '')}" placeholder="Ej: E14, 'Presión baja reactivo'">
+      <label>Síntoma / descripción del problema</label><textarea id="sProb">${E(v.problema || '')}</textarea>
+      <label>Causa encontrada</label><textarea id="sCausa" style="min-height:50px">${E(v.causa || '')}</textarea>
+      <label>Tareas realizadas / solución aplicada</label><textarea id="sTar">${E(v.tareas || '')}</textarea>
+      <label>Piezas reemplazadas / repuestos</label><textarea id="sPie" style="min-height:50px">${E(v.piezas || '')}</textarea>
+      <label>Estado del problema</label><div class="seg" id="sEst">${U.ESTADOS.map(x => `<button data-act="pickSeg" data-v="${x}" class="${x === est ? 'on' : ''}">${x}</button>`).join('')}</div>
+      <label>Etiquetas (opcional)</label><input id="sEtq" value="${E(v.etiquetas || '')}" placeholder="#E14 #optica #fluidica #electronica #software #calibracion">
       <label>Observaciones</label><textarea id="sObs" style="min-height:50px">${E(v.observaciones || '')}</textarea>
-      <label>Solución del problema</label><div class="seg" id="sSol"><button data-act="pickSeg" data-v="SI" class="${v.solucion !== 'NO' ? 'on' : ''}">SI</button><button data-act="pickSeg" data-v="NO" class="${v.solucion === 'NO' ? 'on' : ''}">NO</button></div>
-      <label>Piezas reemplazadas</label><textarea id="sPie" style="min-height:50px">${E(v.piezas || '')}</textarea>
       <div class="grid2"><div><label>Tiempo trabajo</label><input id="sTT" value="${E(v.tiempoTrabajo || '')}" placeholder="7,5 hs"></div>
-      <div><label>Tiempo viaje</label><input id="sTV" value="${E(v.tiempoViaje || '')}" placeholder="4 hs"></div></div>
+      <div id="sTVBox"><label>Tiempo viaje</label><input id="sTV" value="${E(v.tiempoViaje || '')}" placeholder="4 hs"></div></div>
+      <label style="display:flex;gap:10px;align-items:center;color:var(--ink);margin-top:14px"><input type="checkbox" id="sBase" style="width:22px;height:22px;flex:none" ${baseOn ? 'checked' : ''}> Guardar en BASE COMUN (historial de services y notas del equipo)</label>
+      ${v.baseAt ? `<div class="mute small">📚 Guardado en BASE COMUN el ${new Date(v.baseAt).toLocaleString('es-AR')}${v.basePend ? ' · ⏳ hay cambios para mandar' : ''}${v.baseNota ? ` · <a href="${E(v.baseNota)}" target="_blank" rel="noopener">ver nota</a>` : ''}</div>` : (v.basePend ? '<div class="mute small">⏳ Se manda a BASE COMUN cuando haya internet.</div>' : '')}
       <label>Foto de la hoja firmada</label>
       <div class="btns two"><button class="btn pri" data-act="addPhoto" data-cam="1">📷 Sacar foto</button><button class="btn" data-act="addPhoto">🖼️ Galería</button></div>
       <div class="thumbs" id="thumbs">${thumbsHTML(existing, [])}</div>
       <div class="btns"><button class="btn pri big" data-act="saveService" data-id="${v.id || ''}">Guardar orden</button>
       ${v.id ? `<button class="btn bad" data-act="delService" data-id="${v.id}">Borrar orden</button>` : ''}</div>`, box => {
+      const tras = () => { const on = box.querySelector('#sTras .on'); box.querySelector('#sTVBox').style.display = on && on.dataset.v === 'Asistencia virtual' ? 'none' : ''; };
+      serviceForm.tras = tras; tras();
+      const idx = () => {
+        const h = box.querySelector('#sIdxHint');
+        const ma = val('sMarca'), mo = val('sModelo');
+        const o = oficial(ma, mo);
+        if (o) { if (o.proveedor !== ma) box.querySelector('#sMarca').value = o.proveedor; if (o.modelo !== mo) box.querySelector('#sModelo').value = o.modelo; h.textContent = `✓ ${o.proveedor} / ${o.modelo} (INDICE DE EQUIPOS)${o.tipo ? ' · ' + o.tipo : ''}`; }
+        else h.textContent = ma && mo ? (S.indice.length ? '⚠️ Este modelo no está en el INDICE DE EQUIPOS: se agrega como nuevo. Revisá que esté bien escrito (como en la placa del equipo).' : '') : (mo && !ma ? 'Completá la marca / proveedor para que quede en las notas del equipo.' : '');
+      };
+      box.querySelector('#sMarca').onchange = idx; box.querySelector('#sModelo').onchange = idx; idx();
       box.querySelector('#sSerie').onchange = e => {
         const prev = all.find(x => x.serie && x.serie === e.target.value);
         if (prev) for (const [id, k] of [['sEq', 'equipo'], ['sMarca', 'marca'], ['sModelo', 'modelo'], ['sCli', 'cliente'], ['sLoc', 'localidad']]) { const el = box.querySelector('#' + id); if (!el.value) el.value = prev[k] || ''; }
+        idx();
       };
       box.querySelector('#sCli').onchange = e => { const o = opts.find(x => x.nombre === e.target.value); if (o && !val('sLoc')) box.querySelector('#sLoc').value = o.localidad; };
       box.querySelector('#sTrip').onchange = e => { const t = tr.find(x => x.id === e.target.value); if (t) { if (!val('sCli')) box.querySelector('#sCli').value = t.cliente || ''; if (!val('sLoc')) box.querySelector('#sLoc').value = t.localidad || ''; } };
@@ -539,11 +622,22 @@
   }
   async function saveService(id) {
     const v = (id && await DB.get('services', id)) || { id: DB.id(), created: Date.now() };
-    const sol = document.querySelector('#sSol .on');
-    Object.assign(v, { fecha: val('sFecha'), tripId: val('sTrip') || null, cliente: val('sCli'), localidad: val('sLoc'), equipo: val('sEq'), marca: val('sMarca'),
-      modelo: val('sModelo'), serie: val('sSerie'), tipo: val('sTipo'), problema: val('sProb'), tareas: val('sTar'), observaciones: val('sObs'),
-      solucion: sol ? sol.dataset.v : 'SI', piezas: val('sPie'), tiempoTrabajo: val('sTT'), tiempoViaje: val('sTV') });
+    const est = document.querySelector('#sEst .on'), tr = document.querySelector('#sTras .on');
+    const estado = est ? est.dataset.v : 'Resuelto';
+    const traslado = tr ? tr.dataset.v : '';
+    Object.assign(v, { fecha: val('sFecha'), tripId: val('sTrip') || null, traslado, cliente: val('sCli'), localidad: val('sLoc'), equipo: val('sEq'), marca: val('sMarca'),
+      modelo: val('sModelo'), serie: val('sSerie'), tipo: val('sTipo'), codigoError: val('sCod'), problema: val('sProb'), causa: val('sCausa'), tareas: val('sTar'),
+      observaciones: val('sObs'), estado, solucion: estado === 'Resuelto' ? 'SI' : 'NO', piezas: val('sPie'), etiquetas: val('sEtq'),
+      tiempoTrabajo: val('sTT'), tiempoViaje: traslado === 'Asistencia virtual' ? '' : val('sTV') });
     if (!v.fecha) return toast('Poné la fecha');
+    const quiere = document.getElementById('sBase').checked;
+    if (quiere && (!v.problema || !v.tareas)) {
+      if (!ask('Para guardarlo en BASE COMUN hace falta al menos el síntoma y la solución.\n\n¿Guardar la orden igual, sin mandarla a BASE COMUN por ahora?')) return;
+    }
+    v.baseOff = !quiere;
+    const listo = quiere && v.problema && v.tareas;
+    if (listo && baseSig(v) !== v.baseSig) { v.basePend = true; v.baseSigPend = baseSig(v); }
+    if (!listo) v.basePend = false;
     const hadPhotos = (serviceForm.existing || []).length + pendingPhotos.length > 0;
     await DB.put('services', v);
     await storePhotos('service', v.id);
@@ -573,7 +667,8 @@
     const photos = await DB.all('photos');
     let extra = 0, km = 0, trab = 0;
     const svcBy = {}; for (const v of svcs) (svcBy[v.fecha] = svcBy[v.fecha] || []).push(v);
-    const rows = P.days.map(s => XL.resolveDay(s, dm[s], S.cfg, S.fillMissing, svcBy[s]));
+    const tById = {}; for (const t of await trips()) tById[t.id] = t;
+    const rows = P.days.map(s => XL.resolveDay(s, dm[s], S.cfg, S.fillMissing, svcBy[s], tById));
     for (const r of rows) { extra += r.extra; if (r.inicio) trab++; if (r.viaje === 'SI' && r.km) km += r.km; }
     const sinCargar = P.days.filter(s => !dm[s] && !U.isWeekend(s));
     const pendFotos = photos.filter(p => !p.synced).length;
@@ -589,7 +684,7 @@
       <button class="btn" data-act="zipMes">🗂️ Carpeta de cierre del mes (.zip)</button>
       ${Drive.configured(S.cfg) ? '<button class="btn" data-act="driveMes">☁️ Guardar cierre en Drive</button>' : ''}</div>`;
     h += `<h3>Vista previa</h3><div class="card"><ul class="list">${rows.map(r => `<li class="${dayClass(dm[r.date], r.date)}" data-act="goDay" data-d="${r.date}"><div class="grow"><div class="t">${U.DIAS[U.dow(r.date)]} ${U.ddmm(r.date)} ${r.viaje === 'SI' ? '🚗' : (r.tipo === 'otra' ? '📍' : '')}</div>
-      <div class="s">${r.inicio ? `${r.inicio}–${r.fin}` : ''}${r.localidad ? ' · ' + E(r.localidad) : ''}${r.obs ? ' · ' + E(r.obs) : ''}${r.auto ? ' · (auto)' : ''}</div></div>
+      <div class="s">${r.inicio ? `${r.inicio}–${r.fin}` : ''}${r.localidad ? ' · ' + E(r.localidad) : ''}${r.traslado ? ' · ' + E(r.traslado) : ''}${r.obs ? ' · ' + E(r.obs) : ''}${r.auto ? ' · (auto)' : ''}</div></div>
       ${r.extra ? `<span class="status ${U.TIPOS[r.tipo] && U.TIPOS[r.tipo].viaje ? 'viaje' : 'extra'}">+${U.fmtHs(r.extra)}</span>` : (r.missing && !r.auto ? '<span class="status falta">vacío</span>' : '')}</li>`).join('')}</ul></div>`;
     return h;
   }
@@ -597,7 +692,7 @@
     if (!S.cfg.empleado) { toast('Primero poné tu nombre en Más → Ajustes'); S.tab = 'mas'; return render(); }
     const P = U.periodRange(S.period, S.cfg.cierre);
     const svcs = (await DB.all('services')).filter(v => v.fecha >= P.start && v.fecha <= P.end);
-    return XL.buildHoras({ periodKey: S.period, days: await daysMap(), services: svcs, clients: await clients(), cfg: S.cfg, fillMissing: S.fillMissing });
+    return XL.buildHoras({ periodKey: S.period, days: await daysMap(), services: svcs, clients: await clients(), cfg: S.cfg, fillMissing: S.fillMissing, trips: await trips() });
   }
   async function zipMes() {
     const P = U.periodRange(S.period, S.cfg.cierre);
@@ -644,9 +739,18 @@
         <div class="btns two"><button class="btn pri" data-act="syncNow">Subir ahora</button><button class="btn" data-act="testDrive">Probar conexión</button></div>`
         : `<div class="mute">Las fotos se guardan en el celu y, cuando hay internet, se suben solas a una carpeta "Pharmapp" de tu Drive, ordenadas por mes. Se configura una sola vez.</div>`}
       <div class="btns"><button class="btn" data-act="driveSetup">${Drive.configured(c) ? 'Ver configuración' : '⚙️ Configurar Drive'}</button></div></div>`;
+    const bp = (await DB.all('services')).filter(v => v.basePend && !v.baseOff).length;
+    h += `<h2>BASE COMUN (historial de services)</h2><div class="card">
+      <div class="mute small">Cada orden con síntoma y solución se guarda en la planilla <b>HISTORIAL DE SERVICES</b> y en las notas del equipo (<b>NOTAS/Proveedor/Notas - Modelo</b>) de la carpeta BASE COMUN de Drive, para que la lean CHATBOTCORP y SERVICEBOT.</div>
+      ${!Drive.configured(c) ? '<div class="banner warn" style="margin-top:8px">Primero conectá Google Drive (abajo).</div>'
+        : `<div class="banner ${S.base.err ? 'bad' : 'ok'}" style="margin-top:8px">${S.base.err ? '⚠️ ' + E(S.base.err) : '✅ Funcionando.'} Pendientes de mandar: ${bp}. Equipos en el INDICE: ${S.indice.length}.</div>`}
+      <label>Carpeta BASE COMUN (link, opcional)</label><input id="cBase" value="${E(c.baseComun || '')}" placeholder="Si lo dejás vacío, la busca por nombre">
+      <div class="btns"><button class="btn pri" data-act="saveBase">Guardar</button>
+      ${Drive.configured(c) ? `<button class="btn" data-act="baseNow">📚 Mandar pendientes ahora</button><button class="btn" data-act="baseIndice">🔄 Actualizar lista de equipos (INDICE)</button>
+      <button class="btn ghost" data-act="baseOld">Mandar también los services que cargué antes</button>` : ''}</div></div>`;
     h += `<h2>Copia de seguridad</h2><div class="card"><div class="mute small">Todo se guarda en este celu. Además de Drive, podés bajar una copia de tus datos (sin fotos) o restaurarla en otro celu.</div>
       <div class="btns two"><button class="btn" data-act="exportJson">⬇️ Exportar datos</button><button class="btn" data-act="importJson">⬆️ Restaurar</button></div></div>
-      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v9 · funciona sin internet</div>`;
+      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v10 · funciona sin internet</div>`;
     return h;
   }
   async function clientForm(id) {
@@ -661,12 +765,13 @@
     if (!S.cfg.driveToken) { S.cfg.driveToken = Array.from(crypto.getRandomValues(new Uint8Array(12))).map(b => b.toString(16).padStart(2, '0')).join(''); saveCfg(); }
     const code = Drive.scriptCode(S.cfg.driveToken, S.cfg.driveRoot);
     openSheet('Configurar Google Drive', `
-      ${Drive.configured(S.cfg) ? `<div class="banner ok"><b>¿Ya lo tenías configurado y querés mandar mails desde la app?</b> Hay que actualizar el script una vez:
+      ${Drive.configured(S.cfg) ? `<div class="banner ok"><b>¿Ya lo tenías configurado?</b> Para mandar mails y guardar los services en BASE COMUN hay que actualizar el script (versión 3) una vez:
         <ol style="padding-left:20px;margin:6px 0">
           <li>Entrá a <b>script.google.com</b> y abrí tu proyecto de Pharmapp.</li>
           <li>Borrá todo el código, pegá el de abajo (botón Copiar) y guardá 💾.</li>
           <li><b>Implementar → Gestionar implementaciones → ✏️ editar</b>. En "Versión" elegí <b>Nueva versión</b> y tocá <b>Implementar</b>.</li>
-          <li>Dar el permiso de mail: arriba, al lado de ▶ Ejecutar, elegí la función <b>probarMail</b> y tocá <b>▶ Ejecutar</b> → <b>Revisar permisos</b> → tu cuenta → (si dice "Google no verificó esta app": Configuración avanzada → Ir a …) → <b>Permitir</b>. Te llega un mail de prueba a tu casilla.</li></ol>
+          <li>Dar el permiso de mail: arriba, al lado de ▶ Ejecutar, elegí la función <b>probarMail</b> y tocá <b>▶ Ejecutar</b> → <b>Revisar permisos</b> → tu cuenta → (si dice "Google no verificó esta app": Configuración avanzada → Ir a …) → <b>Permitir</b>. Te llega un mail de prueba a tu casilla.</li>
+          <li>Dar el permiso de BASE COMUN: elegí la función <b>probarBase</b> y tocá <b>▶ Ejecutar</b> → aceptá los permisos igual que antes. Crea la planilla HISTORIAL DE SERVICES si no existe.</li></ol>
         La URL no cambia, no hay que tocar nada más acá.</div>` : ''}
       <div class="mute">Se hace una sola vez, mejor desde la compu:</div>
       <ol style="padding-left:20px;margin:8px 0">
@@ -749,6 +854,8 @@
   // =====================================================================
   async function render() {
     freeURLs();
+    S.compDays = new Set((await DB.all('photos')).filter(p => p.kind === 'estudio' && p.refId).map(p => p.refId.slice(4)));
+    S.tripTras = {}; for (const t of await DB.all('trips')) if (t.traslado) S.tripTras[t.id] = t.traslado;
     document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab));
     const v = { dia: viewDia, viajes: viewViajes, services: viewServices, mes: viewMes, mas: viewMas }[S.tab];
     try { $('#view').innerHTML = await v(); } catch (e) { console.error(e); $('#view').innerHTML = `<div class="banner bad">Error: ${E(e.message)}</div>`; }
@@ -821,6 +928,17 @@
     delPend: el => { pendingPhotos.splice(Number(el.dataset.i), 1); refreshThumbs(currentRefId ? () => photosOf(currentRefId) : null); },
     delPhoto: async el => { if (!ask('¿Quitar esta foto? (si ya se subió, en Drive queda)')) return; await DB.del('photos', el.dataset.id); refreshThumbs(currentRefId ? () => photosOf(currentRefId) : null); },
     pickChip: el => { el.parentElement.querySelectorAll('.chip').forEach(c => c.classList.remove('on')); el.classList.add('on'); },
+    pickTras: el => { el.parentElement.querySelectorAll('button').forEach(c => c.classList.toggle('on', c === el && !el.classList.contains('on'))); if (serviceForm.tras) serviceForm.tras(); },
+    saveBase: async () => { S.cfg.baseComun = val('cBase'); await saveCfg(); toast('Guardado ✓'); refreshIndice(true).then(render); },
+    baseNow: async () => { if (!navigator.onLine) return toast('Sin internet'); toast('Mandando a BASE COMUN…', 8000); await syncBase(); toast(S.base.err ? 'Error: ' + S.base.err : '✅ BASE COMUN al día', 5000); render(); },
+    baseIndice: async () => { await refreshIndice(true); render(); },
+    baseOld: async () => {
+      const list = (await DB.all('services')).filter(v => !v.baseAt && !v.basePend && !v.baseOff && v.problema && v.tareas);
+      if (!list.length) return toast('No hay services anteriores con síntoma y solución para mandar');
+      if (!ask(`Se van a mandar ${list.length} service(s) anteriores a BASE COMUN. ¿Seguir?`)) return;
+      for (const v of list) { v.basePend = true; v.baseSigPend = baseSig(v); await DB.put('services', v); }
+      syncBase().then(render); toast('Mandando…'); render();
+    },
     pickSeg: el => { el.parentElement.querySelectorAll('button').forEach(c => c.classList.remove('on')); el.classList.add('on'); },
     perPrev: () => { S.period = U.shiftPeriod(S.period, -1); render(); },
     perNext: () => { S.period = U.shiftPeriod(S.period, 1); render(); },
@@ -940,6 +1058,7 @@
     if (!c) await saveCfg();
     if (!(await DB.all('clients')).length) for (const [localidad, km, clientes] of SEED_CLIENTS) await DB.put('clients', { id: DB.id(), localidad, km, clientes });
     Drive.onChange(paintPill);
+    await loadIndice();
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     if ('serviceWorker' in navigator && location.protocol !== 'file:') {
       const hadCtrl = !!navigator.serviceWorker.controller;

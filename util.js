@@ -86,8 +86,15 @@ const U = (() => {
     ['colectivo', 'Pasajes de colectivo', 18], ['transporte', 'Transporte', 19], ['otros', 'Otros', 20]
   ];
   const TIPOS_SERVICE = ['Mantenimiento correctivo', 'Mantenimiento preventivo', 'Instalación', 'Revisión / diagnóstico', 'Capacitación', 'Otro'];
+  // Medio de traslado
+  const TRASLADO_SERVICE = ['Auto personal', 'Auto de la empresa', 'Asistencia virtual'];
+  const TRASLADO_VIAJE = ['Auto de la empresa', 'Auto personal', 'Auto alquilado', 'Otro transporte'];
+  // Estado del problema en una orden de service (registro técnico de BASE COMUN)
+  const ESTADOS = ['Resuelto', 'Provisorio', 'Pendiente'];
+  const estadoDe = v => v.estado || (v.solucion === 'NO' ? 'Pendiente' : 'Resuelto');
 
   return { DIAS, DIAS_LARGO, MESES, pad, ymd, parse, today, addDays, dow, isWeekend, ddmm, ddmmyy, largo, excelDate, toMin, frac, fmtHs,
-    periodOf, periodRange, shiftPeriod, TIPOS, SIN_TRABAJO, VIAJA, times, calcDay, money, num, safe, esc, CONCEPTOS, TIPOS_SERVICE };
+    periodOf, periodRange, shiftPeriod, TIPOS, SIN_TRABAJO, VIAJA, times, calcDay, money, num, safe, esc, CONCEPTOS, TIPOS_SERVICE,
+    TRASLADO_SERVICE, TRASLADO_VIAJE, ESTADOS, estadoDe };
 })();
 if (typeof module !== 'undefined') module.exports = U;

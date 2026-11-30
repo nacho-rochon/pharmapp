@@ -10,13 +10,13 @@ const XL = (() => {
 
   // ---------- Planilla de horas ----------
   // Arma la fila de un día tal como va al Excel (también la usa la vista previa de la app).
-  function resolveDay(s, rec, cfg, fillMissing, svcs) {
+  function resolveDay(s, rec, cfg, fillMissing, svcs, tripsById) {
     const weekend = U.isWeekend(s);
     let r = rec;
     let auto = false;
     if (!r && !weekend && fillMissing) { r = { tipo: 'normal', inicio: cfg.inicio, fin: cfg.fin }; auto = true; }
     const out = { date: s, tipo: r ? r.tipo : null, auto, missing: !r && !weekend, viaje: 'NO',
-      salida: null, llegada: null, localidad: '', km: null, cliente: '', inicio: null, fin: null, obs: '', dur: 0, extra: 0 };
+      salida: null, llegada: null, localidad: '', km: null, traslado: '', cliente: '', inicio: null, fin: null, obs: '', dur: 0, extra: 0, libre: false };
     if (!r) return out;
     const T = U.TIPOS[r.tipo] || U.TIPOS.normal;
     if (U.SIN_TRABAJO.includes(r.tipo)) { out.obs = r.obs ? `${T.obs}: ${r.obs}` : T.obs; return out; }
@@ -28,8 +28,10 @@ const XL = (() => {
     } else if (r.tipo === 'otra') {
       out.localidad = r.localidad || ''; out.cliente = r.cliente || '';
     } else if (r.cliente) out.cliente = r.cliente;
+    if (T.viaje) { const tr = tripsById && r.tripId ? tripsById[r.tripId] : null; out.traslado = r.traslado || (tr && tr.traslado) || ''; }
     const c = U.calcDay(r, s, cfg);
     out.dur = c.dur; out.extra = c.extra;
+    out.libre = weekend || r.tipo === 'extra' || !!r.feriado;
     let obs = (r.obs || '').trim();
     if (!obs && svcs && svcs.length) obs = svcs.map(v => [v.equipo, v.tareas].filter(Boolean).join(': ')).join(' / ');
     if (r.feriado && !/feriado/i.test(obs)) obs = `Feriado trabajado${r.feriadoNombre ? ' (' + r.feriadoNombre + ')' : ''}` + (obs ? '. ' + obs : '');
@@ -47,24 +49,30 @@ const XL = (() => {
   const thin = { style: 'thin', color: { argb: C.linea } };
   const border = { top: thin, left: thin, bottom: thin, right: thin };
 
-  async function buildHoras({ periodKey, days, services, clients, cfg, fillMissing }) {
+  const COL = n => { let x = ''; while (n > 0) { const m = (n - 1) % 26; x = String.fromCharCode(65 + m) + x; n = Math.floor((n - 1) / 26); } return x; };
+
+  async function buildHoras({ periodKey, days, services, clients, cfg, fillMissing, trips }) {
     const P = U.periodRange(periodKey, cfg.cierre);
     const wb = new (lib().Workbook)();
     wb.creator = 'Pharmapp';
-    const ws = wb.addWorksheet(`${P.mesFin.toUpperCase()} ${P.year}`, {
+    const sheetName = `${P.mesFin.toUpperCase()} ${P.year}`;
+    const ws = wb.addWorksheet(sheetName, {
       pageSetup: { orientation: 'landscape', paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0, margins: { left: 0.3, right: 0.3, top: 0.4, bottom: 0.4, header: 0.2, footer: 0.2 } },
       headerFooter: { oddFooter: '&L&8Generado con Pharmapp&R&8Página &P de &N' },
       views: [{ showGridLines: false }]
     });
     const COLS = [
-      ['Día', 6], ['Fecha', 10], ['Tipo de día', 17], ['Viaje', 7], ['Hs salida', 9], ['Hs llegada', 9], ['Localidad', 16], ['Km', 7],
-      ['Cliente / lugar', 20], ['Inicio jornada', 9], ['Fin jornada', 9], ['Hs trabajadas', 10], ['Hs extra', 9], ['Observaciones', 52]
+      ['Día', 6], ['Fecha', 10], ['Tipo de día', 17], ['Viaje', 7], ['Hs salida', 9], ['Hs llegada', 9], ['Localidad', 16], ['Km', 7], ['Traslado', 13],
+      ['Cliente / lugar', 20], ['Inicio jornada', 9], ['Fin jornada', 9], ['Hs trabajadas', 10], ['Hs extra', 9], ['Observaciones', 48]
     ];
+    // posición de cada columna (1 = A)
+    const K = { dia: 1, fecha: 2, tipo: 3, viaje: 4, sal: 5, lle: 6, loc: 7, km: 8, tras: 9, cli: 10, ini: 11, fin: 12, hs: 13, ex: 14, obs: 15 };
     COLS.forEach(([, w], i) => { ws.getColumn(i + 1).width = w; });
-    const N = COLS.length, last = String.fromCharCode(64 + N);
+    const N = COLS.length, last = COL(N);
+    const base = (U.toMin(cfg.fin) - U.toMin(cfg.inicio)) / 60;
 
     // Encabezado
-    ws.mergeCells(`A1:${String.fromCharCode(64 + N - 2)}1`);
+    ws.mergeCells(`A1:${COL(N - 2)}1`);
     const t = ws.getCell('A1');
     t.value = 'REGISTRO DE HORAS TRABAJADAS Y VIAJES REALIZADOS';
     t.font = { bold: true, size: 15, color: { argb: C.azul } };
@@ -88,15 +96,22 @@ const XL = (() => {
     // Filas de días
     const svcBy = {};
     for (const v of services || []) (svcBy[v.fecha] = svcBy[v.fecha] || []).push(v);
-    const rows = P.days.map(s => resolveDay(s, days[s], cfg, fillMissing, svcBy[s]));
+    const tripsById = {}; for (const x of trips || []) tripsById[x.id] = x;
+    const rows = P.days.map(s => resolveDay(s, days[s], cfg, fillMissing, svcBy[s], tripsById));
     const total = rows.reduce((a, r) => a + r.extra, 0);
+    const durTot = rows.reduce((a, r) => a + r.dur, 0);
     const kmTot = rows.reduce((a, r) => a + (r.viaje === 'SI' && r.km ? r.km : 0), 0);
     const trab = rows.filter(r => r.inicio).length;
     const viajes = rows.filter(r => r.viaje === 'SI').length;
 
-    // Resumen
-    const RS = 7;
-    [['Días trabajados', trab], ['Días de viaje', viajes], ['Km recorridos', kmTot], ['Total hs extra', total]].forEach(([k, v], i) => {
+    const RS = 7, H = RS + 3, first = H + 1, lastR = H + rows.length, TR = lastR + 1;
+    const rng = k => `${COL(k)}${first}:${COL(k)}${lastR}`;
+
+    // Resumen (con fórmulas: si se corrige algo a mano, se actualiza solo)
+    [['Días trabajados', { formula: `COUNT(${rng(K.ini)})`, result: trab }],
+     ['Días de viaje', { formula: `COUNTIF(${rng(K.viaje)},"SI")`, result: viajes }],
+     ['Km recorridos', { formula: `${COL(K.km)}${TR}`, result: kmTot }],
+     ['Total hs extra', { formula: `${COL(K.ex)}${TR}`, result: total }]].forEach(([k, v], i) => {
       const c0 = 1 + i * 3;
       ws.mergeCells(RS, c0, RS, c0 + 1);
       const a = ws.getRow(RS).getCell(c0); a.value = k; a.font = { size: 9, color: { argb: C.grisTxt } }; a.alignment = { horizontal: 'center' };
@@ -106,7 +121,6 @@ const XL = (() => {
       for (let c = c0; c <= c0 + 1; c++) for (const rr of [RS, RS + 1]) { ws.getRow(rr).getCell(c).fill = fill(i === 3 ? C.naranja : C.azulClaro); }
     });
 
-    const H = RS + 3;
     const hr = ws.getRow(H);
     COLS.forEach(([name], i) => {
       const c = hr.getCell(i + 1);
@@ -117,14 +131,26 @@ const XL = (() => {
     ws.views = [{ state: 'frozen', ySplit: H, showGridLines: false }];
     ws.autoFilter = { from: { row: H, column: 1 }, to: { row: H, column: N } };
 
+    const centro = [K.dia, K.fecha, K.viaje, K.sal, K.lle, K.km, K.ini, K.fin, K.hs, K.ex];
+    const rowOf = {};
     rows.forEach((d, i) => {
-      const s = d.date;
-      const row = ws.getRow(H + 1 + i);
+      const s = d.date, R = first + i;
+      rowOf[s] = R;
+      const row = ws.getRow(R);
       const T = d.tipo ? U.TIPOS[d.tipo] : null;
       const tipoTxt = d.tipo ? (T.corto || T.label) + (d.auto ? ' (auto)' : '') : (U.isWeekend(s) ? 'Fin de semana' : '—');
-      const vals = [U.DIAS[U.dow(s)], U.excelDate(s), tipoTxt, d.viaje === 'SI' ? 'SI' : 'NO', U.frac(d.salida), U.frac(d.llegada), d.localidad || null,
-        d.km ?? null, d.cliente || null, U.frac(d.inicio), U.frac(d.fin), d.dur || null, d.extra || null, d.obs || null];
-      vals.forEach((v, k) => { row.getCell(k + 1).value = v; });
+      const v = {
+        [K.dia]: U.DIAS[U.dow(s)], [K.fecha]: U.excelDate(s), [K.tipo]: tipoTxt, [K.viaje]: d.viaje === 'SI' ? 'SI' : 'NO',
+        [K.sal]: U.frac(d.salida), [K.lle]: U.frac(d.llegada), [K.loc]: d.localidad || null, [K.km]: d.km ?? null, [K.tras]: d.traslado || null,
+        [K.cli]: d.cliente || null, [K.ini]: U.frac(d.inicio), [K.fin]: U.frac(d.fin), [K.obs]: d.obs || null
+      };
+      // Hs trabajadas y extra como fórmulas a partir de inicio/fin (MOD por si se pasa la medianoche)
+      const I = `${COL(K.ini)}${R}`, F = `${COL(K.fin)}${R}`, Hs = `${COL(K.hs)}${R}`;
+      v[K.hs] = { formula: `IF(OR(${I}="",${F}=""),"",ROUND(MOD(${F}-${I},1)*24,2))`, result: d.inicio ? d.dur : '' };
+      v[K.ex] = d.libre
+        ? { formula: `IF(${Hs}="","",${Hs})`, result: d.inicio ? d.extra : '' }         // fin de semana / feriado / día libre: todo es extra
+        : { formula: `IF(${Hs}="","",MAX(0,ROUND(${Hs}-${base},2)))`, result: d.inicio ? d.extra : '' };
+      for (const [k, x] of Object.entries(v)) row.getCell(Number(k)).value = x;
       let bg = null;
       if (T && T.viaje) bg = C.lila;
       else if (d.extra > 0) bg = C.naranja;
@@ -132,29 +158,28 @@ const XL = (() => {
       for (let k = 1; k <= N; k++) {
         const c = row.getCell(k);
         c.border = border; c.font = { size: 10 };
-        c.alignment = { vertical: 'middle', horizontal: [1, 2, 4, 5, 6, 8, 10, 11, 12, 13].includes(k) ? 'center' : 'left', wrapText: k === N || k === 9 };
+        c.alignment = { vertical: 'middle', horizontal: centro.includes(k) ? 'center' : 'left', wrapText: k === N || k === K.cli };
         if (bg) c.fill = fill(bg);
       }
-      row.getCell(2).numFmt = 'dd/mm/yy';
-      for (const k of [5, 6, 10, 11]) row.getCell(k).numFmt = 'h:mm';
-      row.getCell(12).numFmt = '0.##'; row.getCell(13).numFmt = '0.##';
-      if (d.extra > 0) row.getCell(13).font = { bold: true, size: 10, color: { argb: C.naranjaTxt } };
-      if (U.dow(s) === 0) row.getCell(1).font = { bold: true, size: 10, color: { argb: 'FFC0392B' } };
-      if (d.missing && !d.auto) row.getCell(3).font = { italic: true, size: 10, color: { argb: 'FFC0392B' } };
+      row.getCell(K.fecha).numFmt = 'dd/mm/yy';
+      for (const k of [K.sal, K.lle, K.ini, K.fin]) row.getCell(k).numFmt = 'h:mm';
+      row.getCell(K.hs).numFmt = '0.##'; row.getCell(K.ex).numFmt = '0.##;-0.##;';
+      if (d.extra > 0) row.getCell(K.ex).font = { bold: true, size: 10, color: { argb: C.naranjaTxt } };
+      if (U.dow(s) === 0) row.getCell(K.dia).font = { bold: true, size: 10, color: { argb: 'FFC0392B' } };
+      if (d.missing && !d.auto) row.getCell(K.tipo).font = { italic: true, size: 10, color: { argb: 'FFC0392B' } };
     });
     // Totales
-    const TR = H + 1 + rows.length, first = H + 1, lastR = TR - 1;
     const tot = ws.getRow(TR);
-    tot.getCell(1).value = 'TOTALES'; ws.mergeCells(TR, 1, TR, 7);
-    tot.getCell(8).value = { formula: `SUM(H${first}:H${lastR})`, result: kmTot };
-    tot.getCell(12).value = { formula: `SUM(L${first}:L${lastR})`, result: rows.reduce((a, r) => a + r.dur, 0) };
-    tot.getCell(13).value = { formula: `SUM(M${first}:M${lastR})`, result: total };
-    tot.getCell(14).value = `Total: ${U.fmtHs(total)} hs extra`;
+    tot.getCell(1).value = 'TOTALES'; ws.mergeCells(TR, 1, TR, K.km - 1);
+    tot.getCell(K.km).value = { formula: `SUM(${rng(K.km)})`, result: kmTot };
+    tot.getCell(K.hs).value = { formula: `SUM(${rng(K.hs)})`, result: Math.round(durTot * 100) / 100 };
+    tot.getCell(K.ex).value = { formula: `SUM(${rng(K.ex)})`, result: total };
+    tot.getCell(K.obs).value = { formula: `"Total: "&ROUND(${COL(K.ex)}${TR},2)&" hs extra"`, result: `Total: ${U.fmtHs(total)} hs extra` };
     for (let k = 1; k <= N; k++) {
       const c = tot.getCell(k);
       c.font = { bold: true, color: { argb: C.blanco } }; c.fill = fill(C.azul); c.border = border;
       c.alignment = { horizontal: k === 1 || k === N ? 'left' : 'center', vertical: 'middle' };
-      if ([12, 13].includes(k)) c.numFmt = '0.##';
+      if ([K.hs, K.ex].includes(k)) c.numFmt = '0.##';
     }
     tot.height = 22;
     // Referencias de colores
@@ -166,7 +191,7 @@ const XL = (() => {
     ws.pageSetup.printArea = `A1:${last}${TR + 2}`;
     ws.pageSetup.printTitlesRow = `${H}:${H}`;
 
-    // Hoja 2: detalle de horas extra (para rendirlas)
+    // Hoja 2: detalle de horas extra (para rendirlas). Toma inicio, fin y hs extra de la hoja principal.
     const he = wb.addWorksheet('HORAS EXTRA', { views: [{ showGridLines: false }] });
     he.columns = [{ width: 6 }, { width: 11 }, { width: 18 }, { width: 9 }, { width: 9 }, { width: 10 }, { width: 70 }];
     he.getCell('A1').value = `Horas extra – ${P.mesFin} ${P.year} – ${cfg.empleado || ''}`; he.getCell('A1').font = { bold: true, size: 13, color: { argb: C.azul } };
@@ -174,11 +199,14 @@ const XL = (() => {
     ['Día', 'Fecha', 'Tipo', 'Inicio', 'Fin', 'Hs extra', 'Motivo / tareas'].forEach((n, i) => {
       const c = hh.getCell(i + 1); c.value = n; c.font = { bold: true, color: { argb: C.blanco } }; c.fill = fill(C.azul); c.border = border; c.alignment = { horizontal: 'center' };
     });
+    const sh = `'${sheetName}'!`;
     const ex = rows.filter(r => r.extra > 0);
     ex.forEach((d, i) => {
-      const r = he.getRow(4 + i);
+      const r = he.getRow(4 + i), R = rowOf[d.date];
       const T = U.TIPOS[d.tipo];
-      [U.DIAS[U.dow(d.date)], U.excelDate(d.date), T ? (T.corto || T.label) : '', U.frac(d.inicio), U.frac(d.fin), d.extra, d.obs || ''].forEach((v, k) => { r.getCell(k + 1).value = v; });
+      [U.DIAS[U.dow(d.date)], U.excelDate(d.date), T ? (T.corto || T.label) : '',
+        { formula: `${sh}${COL(K.ini)}${R}`, result: U.frac(d.inicio) }, { formula: `${sh}${COL(K.fin)}${R}`, result: U.frac(d.fin) },
+        { formula: `${sh}${COL(K.ex)}${R}`, result: d.extra }, d.obs || ''].forEach((v, k) => { r.getCell(k + 1).value = v; });
       r.getCell(2).numFmt = 'dd/mm/yy'; r.getCell(4).numFmt = r.getCell(5).numFmt = 'h:mm'; r.getCell(6).numFmt = '0.##';
       for (let k = 1; k <= 7; k++) { const c = r.getCell(k); c.border = border; c.alignment = { vertical: 'top', wrapText: k === 7, horizontal: k === 7 || k === 3 ? 'left' : 'center' }; }
     });
@@ -213,6 +241,7 @@ const XL = (() => {
     ws.getCell('C4').value = (trip.localidad || '').toUpperCase();
     ws.getCell('F4').value = U.excelDate(trip.desde);
     ws.getCell('G4').value = U.excelDate(trip.hasta || trip.desde);
+    if (trip.traslado) { ws.getCell('B5').value = 'Medio de traslado:'; ws.getCell('C5').value = trip.traslado; ws.getCell('C5').font = { bold: true }; }
 
     let fechas = [...new Set(list.map(e => e.fecha))].sort();
     if (!fechas.length) fechas = [trip.desde];
@@ -273,18 +302,23 @@ const XL = (() => {
     const ws = wb.addWorksheet('Services');
     ws.addRow([title]).font = { bold: true, size: 14 };
     ws.addRow([]);
-    const head = ['Fecha', 'Cliente', 'Localidad', 'Equipo', 'Marca', 'Modelo', 'Nº de Serie', 'Tipo de Servicio', 'Descripción del Problema',
-      'Tareas Realizadas', 'Observaciones', 'Solución', 'Piezas Reemplazadas', 'Tiempo Trabajo', 'Tiempo Viaje', 'Viaje', 'Fotos'];
-    const h = ws.addRow(head);
+    const cols = [
+      ['Fecha', 10, v => U.excelDate(v.fecha)], ['Cliente', 22, v => v.cliente], ['Localidad', 16, v => v.localidad], ['Equipo', 16, v => v.equipo],
+      ['Marca / proveedor', 14, v => v.marca], ['Modelo', 14, v => v.modelo], ['Nº de Serie', 14, v => v.serie], ['Tipo de Servicio', 20, v => v.tipo],
+      ['Código de error', 14, v => v.codigoError], ['Descripción del Problema (síntoma)', 36, v => v.problema], ['Causa encontrada', 30, v => v.causa],
+      ['Tareas Realizadas (solución)', 44, v => v.tareas], ['Observaciones', 30, v => v.observaciones], ['Solución', 9, v => U.estadoDe(v) === 'Resuelto' ? 'SI' : 'NO'],
+      ['Estado', 11, v => U.estadoDe(v)], ['Piezas Reemplazadas', 26, v => v.piezas], ['Etiquetas', 16, v => v.etiquetas],
+      ['Tiempo Trabajo', 12, v => v.tiempoTrabajo], ['Medio de traslado', 16, v => v.traslado], ['Tiempo Viaje', 12, v => v.traslado === 'Asistencia virtual' ? '' : v.tiempoViaje],
+      ['Viaje', 22, v => v.tripName || ''], ['Fotos', 40, v => (photoNames[v.id] || []).join(', ')]
+    ];
+    const h = ws.addRow(cols.map(c => c[0]));
     h.eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0B5CAB' } }; c.alignment = { vertical: 'middle', wrapText: true }; });
     for (const v of services) {
-      const row = ws.addRow([U.excelDate(v.fecha), v.cliente, v.localidad, v.equipo, v.marca, v.modelo, v.serie, v.tipo, v.problema, v.tareas,
-        v.observaciones, v.solucion, v.piezas, v.tiempoTrabajo, v.tiempoViaje, v.tripName || '', (photoNames[v.id] || []).join(', ')]);
+      const row = ws.addRow(cols.map(c => { const x = c[2](v); return x === undefined || x === '' ? null : x; }));
       row.getCell(1).numFmt = 'dd/mm/yy';
       row.eachCell(c => { c.alignment = { vertical: 'top', wrapText: true }; });
     }
-    const widths = [10, 22, 16, 16, 14, 14, 14, 20, 36, 44, 30, 9, 26, 12, 12, 22, 40];
-    widths.forEach((w, i) => { ws.getColumn(i + 1).width = w; });
+    cols.forEach((c, i) => { ws.getColumn(i + 1).width = c[1]; });
     ws.views = [{ state: 'frozen', ySplit: 3 }];
     return wb.xlsx.writeBuffer();
   }

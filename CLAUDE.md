@@ -11,7 +11,7 @@ App web instalable (PWA) para el celular de un técnico de service de MG Pharmac
 - `app.js`: toda la lógica de pantallas y acciones (`actions` = botones con `data-act`).
 - `util.js`: fechas, períodos (del 26 al 25), tipos de día, cálculo de horas extra.
 - `excel.js`: planilla de horas (diseño propio con ExcelJS), rendición de gastos (sobre `templates/rendicion.xlsx`, planilla oficial de la empresa) y resumen de services.
-- `drive.js`: respaldo de fotos en Google Drive vía un Apps Script que la usuaria pegó en su cuenta (el código del script se genera en la app, Más → Configurar Drive).
+- `drive.js`: respaldo de fotos en Google Drive vía un Apps Script que la usuaria pegó en su cuenta (el código del script se genera en la app, Más → Configurar Drive). Script versión 3: acciones `upload`, `mail`, `indice` (lee INDICE DE EQUIPOS) y `registro` (guarda el service en BASE COMUN). Permisos: funciones `probarMail` y `probarBase`.
 - `db.js`: IndexedDB (days, clients, trips, expenses, services, photos, settings). Todo funciona sin internet.
 - `sw.js`: service worker. Con internet trae siempre lo último (network-first, 4 s de espera) y sin internet usa la copia guardada; al instalarse una versión nueva la app se recarga sola. **En cada cambio subir `VERSION`** (y el texto "Pharmapp vN" en app.js).
 - `vendor/`: ExcelJS 4.4.0 y JSZip 3.10.1 (locales para modo offline).
@@ -26,6 +26,10 @@ App web instalable (PWA) para el celular de un técnico de service de MG Pharmac
 - Planilla de horas: lila = viaje/otra localidad, naranja fuerte = horas extra, rosado = fin de semana/feriado/licencia. Sin firmas.
 - Lista del período (pestaña Día): columnas Services y Comprobantes (fotos de las órdenes); en rojo si hay menos fotos que services.
 - Envío por mail: botón en "Archivo listo" que manda el archivo a `cfg.mailTo` (por defecto servicebb@pharmacorp.com.ar, editable en Ajustes) vía el Apps Script (acción `mail`, MailApp). Scripts viejos responden error `accion` → la app pide actualizar el script.
+- Planilla de horas: totales, resumen de arriba, hs trabajadas y hs extra de cada fila y la hoja HORAS EXTRA son fórmulas (con el resultado guardado). Columna "Traslado" en días de viaje/otra localidad (del día o del viaje vinculado).
+- Licencia por estudio sin foto del comprobante: en rojo (clase `rf`) en listas y tarjeta del día.
+- Medio de traslado: service (Auto personal / Auto de la empresa / Asistencia virtual → oculta y vacía tiempo de viaje), viaje (Auto de la empresa / personal / alquilado / Otro transporte; sale en B5:C5 de la rendición) y día.
+- Registro técnico del service (error → solución): código de error, síntoma (`problema`), causa, solución (`tareas`), repuestos (`piezas`), estado (Resuelto/Provisorio/Pendiente; `solucion` SI/NO se deriva), etiquetas. Si tiene síntoma y solución se manda a BASE COMUN (Drive, ver "00 - GUIA DE LA BASE COMUN"): fila en la planilla HISTORIAL DE SERVICES (una por service, se actualiza por ID) y entrada nueva arriba en NOTAS/<Proveedor>/Notas - <Modelo> (nunca se pisa: los cambios van como "actualización"). Si el modelo no está en el INDICE se agrega. Marca/modelo se corrigen al nombre oficial del INDICE (cacheado en settings `indice`). Cola offline: `basePend`/`baseSig`.
 - Feriados: una vez por semana consulta api.argentinadatos.com (respaldo date.nager.at) y pide confirmación antes de marcar.
 
 ## Repo público
