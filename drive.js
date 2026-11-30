@@ -7,7 +7,7 @@ const Drive = (() => {
   const emit = () => listeners.forEach(f => f(state));
 
   function scriptCode(token, root) {
-    return `// Pharmapp – respaldo en Google Drive, envío por mail y registro de services y problemas en BASE COMUN (versión 4).
+    return `// Pharmapp – respaldo en Google Drive, envío por mail y registro de services y problemas en BASE COMUN (versión 5).
 // Pegá este código en script.google.com
 const TOKEN = '${token}';
 const ROOT = '${root || 'Pharmapp'}';
@@ -20,7 +20,7 @@ function doPost(e) {
   try {
     const req = JSON.parse(e.postData.contents);
     if (req.token !== TOKEN) return out({ ok: false, error: 'token' });
-    if (req.action === 'ping') return out({ ok: true, v: 4 });
+    if (req.action === 'ping') return out({ ok: true, v: 5 });
     if (req.action === 'historial') return out({ ok: true, filas: leerHistorial(req.baseId) });
     if (req.action === 'indice') return out({ ok: true, equipos: leerIndice(req.baseId) });
     if (req.action === 'registro') return out(Object.assign({ ok: true }, registrarService(req.baseId, req.s)));
@@ -119,7 +119,7 @@ function alIndice(base, s) {
   const v = sh.getDataRange().getValues();
   const h = v[0].map(x => String(x).toLowerCase());
   const P = h.findIndex(x => x.indexOf('proveedor') === 0), M = h.findIndex(x => x.indexOf('modelo') === 0);
-  const norm = x => String(x).trim().toLowerCase();
+  const norm = x => String(x).trim().toLowerCase().replace(/[\\s\\-_.]/g, '');
   if (v.some((r, i) => i > 0 && norm(r[P]) === norm(s.proveedor) && norm(r[M]) === norm(s.modelo))) return false;
   const row = h.map(() => '');
   row[P] = s.proveedor; row[M] = s.modelo;
@@ -133,12 +133,19 @@ function anotar(base, s) {
   const prov = hijo(hijo(base, 'NOTAS', true), s.proveedor, true);
   const nombre = 'Notas - ' + s.modelo;
   let f = archivo(prov, nombre, MimeType.GOOGLE_DOCS), doc;
+  if (!f) { // ¿quedó uno suelto en la raíz de un intento anterior? se reusa en vez de crear otro
+    const it = DriveApp.getRootFolder().getFilesByName(nombre);
+    while (it.hasNext()) { const g = it.next(); if (g.getMimeType() === MimeType.GOOGLE_DOCS) { f = g; f.moveTo(prov); break; } }
+  }
   if (!f) {
     doc = DocumentApp.create(nombre);
-    doc.getBody().getParagraphs()[0].setText(nombre).setHeading(DocumentApp.ParagraphHeading.TITLE);
-    doc.getBody().appendParagraph('Equipo: ' + s.proveedor + ' / ' + s.modelo + '. Entradas de la más nueva a la más vieja.');
+    f = DriveApp.getFileById(doc.getId());
+    f.moveTo(prov); // primero se mueve a su carpeta, después se escribe
+    const b = doc.getBody();
+    b.appendParagraph(nombre).setHeading(DocumentApp.ParagraphHeading.TITLE);
+    b.appendParagraph('Equipo: ' + s.proveedor + ' / ' + s.modelo + '. Entradas de la más nueva a la más vieja.');
+    if (b.getNumChildren() > 2 && b.getChild(0).asParagraph().getText() === '') b.getChild(0).removeFromParent();
     doc.saveAndClose();
-    f = DriveApp.getFileById(doc.getId()); f.moveTo(prov);
   }
   doc = DocumentApp.openById(f.getId());
   const body = doc.getBody();
@@ -164,7 +171,11 @@ function anotar(base, s) {
 function registrarService(baseId, s) {
   const base = carpetaBase(baseId);
   let nota = '', indice = false;
-  if (s.proveedor && s.modelo) { indice = alIndice(base, s); if (s.anotar) nota = anotar(base, s); }
+  let notaError = '';
+  if (s.proveedor && s.modelo) {
+    indice = alIndice(base, s);
+    if (s.anotar) { try { nota = anotar(base, s); } catch (err) { notaError = String(err); } }
+  }
   const sh = SpreadsheetApp.open(historial(base)).getSheets()[0];
   const ahora = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm');
   const ids = sh.getRange(1, 1, Math.max(1, sh.getLastRow()), 1).getValues().map(r => String(r[0]));
@@ -176,7 +187,7 @@ function registrarService(baseId, s) {
   if (fila > 0) sh.getRange(fila, 1, 1, val.length).setValues([val]);
   else { sh.appendRow(val); fila = sh.getLastRow(); }
   sh.getRange(fila, 2).setNumberFormat('@');
-  return { nota: nota, fila: fila, indice: indice };
+  return { nota: nota, fila: fila, indice: indice, notaError: notaError };
 }
 
 function getFolder(path) {
@@ -229,7 +240,7 @@ function out(o) {
   }
 
   const configured = cfg => !!(cfg && cfg.driveUrl && cfg.driveToken);
-  const viejo = e => /accion/.test(e.message) ? new Error('Hay que actualizar el script de Drive (versión 4) en Más → Ver configuración.') : e;
+  const viejo = e => /accion/.test(e.message) ? new Error('Hay que actualizar el script de Drive (versión 5) en Más → Ver configuración.') : e;
   const baseId = cfg => { const m = String(cfg.baseComun || '').match(/[-\w]{25,}/); return m ? m[0] : ''; };
   async function indice(cfg) { try { return (await call(cfg, { action: 'indice', baseId: baseId(cfg) })).equipos || []; } catch (e) { throw viejo(e); } }
   async function historialRemoto(cfg) { try { return (await call(cfg, { action: 'historial', baseId: baseId(cfg) })).filas || []; } catch (e) { throw viejo(e); } }

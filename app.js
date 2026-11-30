@@ -515,7 +515,8 @@
   // busca en el INDICE DE EQUIPOS por modelo o alias → nombres oficiales
   function oficial(marca, modelo) {
     const m = norm(modelo); if (!m) return null;
-    const cand = S.indice.filter(e => norm(e.modelo) === m || String(e.alias || '').split(',').map(norm).includes(m));
+    const nm = x => norm(x).replace(/[\s\-_.]/g, ''), mm = nm(modelo);
+    const cand = S.indice.filter(e => nm(e.modelo) === mm || String(e.alias || '').split(',').map(nm).includes(mm));
     return cand.find(e => !marca || norm(e.proveedor) === norm(marca)) || (cand.length === 1 ? cand[0] : null);
   }
   async function loadIndice() { const x = await DB.get('settings', 'indice'); S.indice = x ? x.value : []; }
@@ -539,8 +540,9 @@
     baseBusy = true; S.base.err = '';
     try {
       for (const v of pend) {
+        const of = oficial(v.marca, v.modelo); // nombre oficial del INDICE (ej. "Cm260" → "CM 260")
         const payload = { id: v.id, fecha: v.fecha, tecnico: S.cfg.empleado || '', sucursal: S.cfg.sucursal || '', cliente: v.cliente || '', localidad: v.localidad || '',
-          proveedor: v.marca || '', modelo: v.modelo || '', serie: v.serie || '', tipo: v.tipo || (v._store === 'problemas' ? 'Problema reportado' : ''), codigoError: v.codigoError || '', problema: v.problema || '',
+          proveedor: of ? of.proveedor : (v.marca || ''), modelo: of ? of.modelo : (v.modelo || ''), serie: v.serie || '', tipo: v.tipo || (v._store === 'problemas' ? 'Problema reportado' : ''), codigoError: v.codigoError || '', problema: v.problema || '',
           causa: v.causa || '', tareas: v.tareas || '', piezas: v.piezas || '', tiempoTrabajo: v.tiempoTrabajo || '', traslado: v.traslado || '',
           estado: U.estadoDe(v), etiquetas: v.etiquetas || '', observaciones: v.observaciones || '', anotar: true, actualizacion: !!v.baseNota };
         const r = await Drive.registro(S.cfg, payload);
@@ -550,6 +552,7 @@
         delete cur._store; await DB.put(v._store, cur);
         S.base.pend = Math.max(0, S.base.pend - 1);
         if (r.indice) S.cfg.lastIndice = 0; // se agregó un equipo al INDICE: refrescar la lista
+        if (r.notaError) S.base.err = 'Se guardó en el HISTORIAL pero no la nota del equipo: ' + r.notaError;
       }
       S.base.ok = new Date();
       if (pend.length) S.histAt = 0; // hubo cambios: refrescar la lista de Problemas
@@ -840,7 +843,7 @@
       <button class="btn ghost" data-act="baseOld">Mandar también los services que cargué antes</button>` : ''}</div></div>`;
     h += `<h2>Copia de seguridad</h2><div class="card"><div class="mute small">Todo se guarda en este celu. Además de Drive, podés bajar una copia de tus datos (sin fotos) o restaurarla en otro celu.</div>
       <div class="btns two"><button class="btn" data-act="exportJson">⬇️ Exportar datos</button><button class="btn" data-act="importJson">⬆️ Restaurar</button></div></div>
-      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v12 · funciona sin internet</div>`;
+      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v13 · funciona sin internet</div>`;
     return h;
   }
   async function clientForm(id) {
@@ -855,7 +858,7 @@
     if (!S.cfg.driveToken) { S.cfg.driveToken = Array.from(crypto.getRandomValues(new Uint8Array(12))).map(b => b.toString(16).padStart(2, '0')).join(''); saveCfg(); }
     const code = Drive.scriptCode(S.cfg.driveToken, S.cfg.driveRoot);
     openSheet('Configurar Google Drive', `
-      ${Drive.configured(S.cfg) ? `<div class="banner ok"><b>¿Ya lo tenías configurado?</b> Para mandar mails y guardar los services en BASE COMUN hay que actualizar el script (versión 3) una vez:
+      ${Drive.configured(S.cfg) ? `<div class="banner ok"><b>¿Ya lo tenías configurado?</b> Para mandar mails y guardar los services en BASE COMUN hay que actualizar el script (versión 5) una vez:
         <ol style="padding-left:20px;margin:6px 0">
           <li>Entrá a <b>script.google.com</b> y abrí tu proyecto de Pharmapp.</li>
           <li>Borrá todo el código, pegá el de abajo (botón Copiar) y guardá 💾.</li>
