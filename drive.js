@@ -7,7 +7,7 @@ const Drive = (() => {
   const emit = () => listeners.forEach(f => f(state));
 
   function scriptCode(token, root) {
-    return `// Pharmapp – respaldo en Google Drive, envío por mail y registro de services y problemas en BASE COMUN (versión 5).
+    return `// Pharmapp – respaldo en Google Drive, envío por mail y registro de services y problemas en BASE COMUN (versión 6).
 // Pegá este código en script.google.com
 const TOKEN = '${token}';
 const ROOT = '${root || 'Pharmapp'}';
@@ -20,7 +20,9 @@ function doPost(e) {
   try {
     const req = JSON.parse(e.postData.contents);
     if (req.token !== TOKEN) return out({ ok: false, error: 'token' });
-    if (req.action === 'ping') return out({ ok: true, v: 5 });
+    if (req.action === 'ping') return out({ ok: true, v: 6 });
+    if (req.action === 'ocr') return out({ ok: true, texto: ocrTexto(req.fileId ? DriveApp.getFileById(req.fileId).getBlob() : Utilities.newBlob(Utilities.base64Decode(req.data), req.mime || 'image/jpeg', 'remito.jpg')) });
+    if (req.action === 'viajes') return out(Object.assign({ ok: true }, leerViajes(req.baseId)));
     if (req.action === 'historial') return out({ ok: true, filas: leerHistorial(req.baseId) });
     if (req.action === 'indice') return out({ ok: true, equipos: leerIndice(req.baseId) });
     if (req.action === 'registro') return out(Object.assign({ ok: true }, registrarService(req.baseId, req.s)));
@@ -59,6 +61,37 @@ function probarBase() {
   const base = carpetaBase('');
   const h = historial(base);
   Logger.log('BASE COMUN OK: ' + base.getName() + ' · historial: ' + h.getUrl());
+}
+
+// Ejecutar una vez desde el editor (▶ Ejecutar) para dar permiso a la lectura de remitos (convierte una imagen de prueba a texto).
+function probarOcr() {
+  const r = UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/about?fields=user', { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
+  Logger.log(r.getResponseCode() === 200 ? 'Lectura de remitos OK' : 'Error ' + r.getResponseCode() + ': ' + r.getContentText());
+}
+
+// ---------- lectura de remitos (OCR de Google Drive) ----------
+// Sube la imagen convirtiéndola a documento de Google (Drive reconoce el texto), lee el texto y borra el documento temporal.
+function ocrTexto(blob) {
+  const b = 'pharmappocr' + Date.now();
+  const meta = JSON.stringify({ name: 'Pharmapp OCR temporal', mimeType: 'application/vnd.google-apps.document' });
+  const pre = Utilities.newBlob('--' + b + '\\r\\nContent-Type: application/json; charset=UTF-8\\r\\n\\r\\n' + meta + '\\r\\n--' + b + '\\r\\nContent-Type: ' + (blob.getContentType() || 'image/jpeg') + '\\r\\n\\r\\n').getBytes();
+  const post = Utilities.newBlob('\\r\\n--' + b + '--').getBytes();
+  const r = UrlFetchApp.fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&ocrLanguage=es&fields=id', {
+    method: 'post', contentType: 'multipart/related; boundary=' + b, payload: pre.concat(blob.getBytes()).concat(post),
+    headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
+  if (r.getResponseCode() >= 300) throw new Error('OCR ' + r.getResponseCode() + ': ' + r.getContentText().slice(0, 300));
+  const id = JSON.parse(r.getContentText()).id;
+  try { return DocumentApp.openById(id).getBody().getText(); }
+  finally { DriveApp.getFileById(id).setTrashed(true); }
+}
+
+// ---------- viajes armados por Claude (BASE COMUN/RESUMENES/... (para Pharmapp).json) ----------
+function leerViajes(baseId) {
+  const res = hijo(carpetaBase(baseId), 'RESUMENES', false);
+  if (!res) throw new Error('No encuentro la carpeta RESUMENES en BASE COMUN');
+  const it = res.getFilesByName('Viajes de service 2025-2026 (para Pharmapp).json');
+  if (!it.hasNext()) throw new Error('No encuentro el archivo de viajes en BASE COMUN/RESUMENES');
+  return JSON.parse(it.next().getBlob().getDataAsString('UTF-8'));
 }
 
 // ---------- BASE COMUN (según "00 - GUIA DE LA BASE COMUN") ----------
@@ -240,10 +273,19 @@ function out(o) {
   }
 
   const configured = cfg => !!(cfg && cfg.driveUrl && cfg.driveToken);
-  const viejo = e => /accion/.test(e.message) ? new Error('Hay que actualizar el script de Drive (versión 5) en Más → Ver configuración.') : e;
+  const viejo = e => /accion/.test(e.message) ? new Error('Hay que actualizar el script de Drive (versión 6) en Más → Ver configuración.') : e;
   const baseId = cfg => { const m = String(cfg.baseComun || '').match(/[-\w]{25,}/); return m ? m[0] : ''; };
   async function indice(cfg) { try { return (await call(cfg, { action: 'indice', baseId: baseId(cfg) })).equipos || []; } catch (e) { throw viejo(e); } }
   async function historialRemoto(cfg) { try { return (await call(cfg, { action: 'historial', baseId: baseId(cfg) })).filas || []; } catch (e) { throw viejo(e); } }
+  async function viajes(cfg) { try { return await call(cfg, { action: 'viajes', baseId: baseId(cfg) }); } catch (e) { throw viejo(e); } }
+  // lee el texto de una foto: si ya está en Drive se usa esa, si no se manda la imagen
+  async function ocr(cfg, p) {
+    try { return (await call(cfg, p.driveId ? { action: 'ocr', fileId: p.driveId } : { action: 'ocr', mime: p.blob.type || 'image/jpeg', data: await b64(p.blob) })).texto || ''; }
+    catch (e) {
+      if (/UrlFetchApp|external_request|permiso|permission|autoriz/i.test(e.message)) throw new Error('Falta darle permiso al script para leer remitos: en script.google.com elegí la función "probarOcr" y tocá ▶ Ejecutar (detalle en Más → Ver configuración).');
+      throw viejo(e);
+    }
+  }
   async function registro(cfg, s) { try { return await call(cfg, { action: 'registro', baseId: baseId(cfg), s }); } catch (e) { throw viejo(e); } }
 
   // describe(photo) -> { folder, name } lo resuelve la app según a qué pertenece la foto
@@ -276,5 +318,5 @@ function out(o) {
     }
   }
 
-  return { scriptCode, upload, sendMail, call, sync, configured, indice, registro, historial: historialRemoto, onChange: f => { listeners.add(f); f(state); }, state: () => state };
+  return { scriptCode, upload, sendMail, call, sync, configured, indice, registro, viajes, ocr, historial: historialRemoto, onChange: f => { listeners.add(f); f(state); }, state: () => state };
 })();

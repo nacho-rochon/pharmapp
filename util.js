@@ -93,7 +93,58 @@ const U = (() => {
   const ESTADOS = ['Resuelto', 'Provisorio', 'Pendiente'];
   const estadoDe = v => v.estado || (v.solucion === 'NO' ? 'Pendiente' : 'Resuelto');
 
-  return { DIAS, DIAS_LARGO, MESES, pad, ymd, parse, today, addDays, dow, isWeekend, ddmm, ddmmyy, largo, excelDate, toMin, frac, fmtHs,
+  // Lee el texto (OCR) de un remito de MG Pharmacorp. Se guía por las etiquetas, no por el logo ni por posiciones.
+  // Devuelve { numero, fecha, codCliente, cliente, np, oc, items:[{codigo, cant, catalogo, desc, ok, duda}] }
+  function parseRemito(txt) {
+    const lines = String(txt || '').replace(/\r/g, '').split('\n').map(s => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
+    const imprenta = l => /\bal\s*\d{3,}|C\.?\s*A\.?\s*I\b|VTO|INIC|ACT\.|C\.?U\.?I\.?T|INGRESOS|BRUTOS|gast[oó]n|Tel\.?/i.test(l);
+    const r = { numero: '', fecha: '', codCliente: '', cliente: '', np: '', oc: '', items: [] };
+    for (const l of lines) { // N° de remito: 4 dígitos (punto de venta) + 8 dígitos
+      if (imprenta(l)) continue;
+      const m = l.match(/(?:^|[^\d])(\d{4})\s*[-–]?\s*(\d{8})(?!\d)/);
+      if (m) { r.numero = m[1] + '-' + m[2]; break; }
+    }
+    for (const l of lines) { // fecha del remito (no la de inicio de actividades ni la del CAI)
+      if (imprenta(l)) continue;
+      const m = l.match(/(?:^|[^\d])(\d{1,2})\s*\/\s*(\d{1,2})\s*\/\s*(\d{4}|\d{2})(?!\d)/);
+      if (m) { const y = m[3].length === 2 ? '20' + m[3] : m[3]; if (+m[2] >= 1 && +m[2] <= 12 && +m[1] >= 1 && +m[1] <= 31) { r.fecha = `${y}-${pad(+m[2])}-${pad(+m[1])}`; break; } }
+    }
+    const ci = lines.findIndex(l => /CLIENTE/i.test(l));
+    if (ci >= 0) {
+      let s = lines[ci].replace(/.*CLIENTE\s*:?\s*/i, '');
+      if (!s && lines[ci + 1]) s = lines[ci + 1];
+      const m = s.match(/^[^\w]*(\d{2,6})\s*[-–]\s*(.+)$/);
+      if (m) { r.codCliente = m[1]; r.cliente = m[2].trim(); } else r.cliente = s.trim();
+    }
+    for (const l of lines) {
+      let m = l.match(/N\.?\s*P\.?\b.*?(\d{4,})/i); if (m && !r.np) r.np = m[1];
+      m = l.match(/O\s*\/\s*C\s*N?\s*[°º:.]?\s*(.+)$/i); if (m && !r.oc) r.oc = m[1].trim();
+    }
+    // renglones: desde el título de la tabla (CODIGO … DESCRIPCION) hasta el pie (BULTOS / VALOR DECLARADO / RECIBÍ)
+    let a = lines.findIndex(l => /C[OÓ]DIGO/i.test(l) && /(CANT|DESCRIP)/i.test(l)); a = a < 0 ? 0 : a + 1;
+    let b = lines.findIndex((l, i) => i >= a && /BULTOS|VALOR\s*DECLARADO|RECIB[IÍ]/i.test(l)); if (b < 0) b = lines.length;
+    for (const l of lines.slice(a, b)) {
+      const m = l.match(/^[^\w]*(\d{5})\s+(\S{1,4})\s+(.+)$/) || l.match(/^[^\w]*(\d{5})\s+(.+)$/);
+      if (!m) continue;
+      let cant = m.length === 4 ? m[2] : '1', rest = (m.length === 4 ? m[3] : m[2]);
+      let duda = false;
+      if (!/^\d+([.,]\d+)?$/.test(cant)) { rest = cant + ' ' + rest; cant = '1'; duda = true; }
+      rest = rest.replace(/\s*D\s*e\s*p\.?\s*:?\s*\d*\s*$/i, '').replace(/[.\s|_—–-]+$/, '').trim();
+      let catalogo = '';
+      const t = rest.split(' ');
+      if (t.length > 1 && /\d/.test(t[0]) && t[0].length <= 20 && /[A-Za-zÁÉÍÓÚÑ]{3,}/.test(t.slice(1).join(' '))) { catalogo = t.shift(); rest = t.join(' ').replace(/^[—–-]\s*/, ''); }
+      r.items.push({ codigo: m[1], cant: Number(cant.replace(',', '.')) || 1, catalogo, desc: rest, ok: true, duda });
+    }
+    if (!r.items.length) { // a veces el OCR devuelve la tabla por columnas: primero los códigos, después las descripciones
+      const zona = lines.slice(a, b);
+      const cods = zona.filter(l => /^\d{5}(\s+\d{1,3})?$/.test(l));
+      const descs = zona.filter(l => /[A-Za-zÁÉÍÓÚÑ]{4,}/.test(l) && !/^\d{5}\b/.test(l) && !/^D\s*e\s*p/i.test(l)).map(l => l.replace(/\s*D\s*e\s*p\.?\s*:?\s*\d*\s*$/i, ''));
+      cods.forEach((c, i) => { const [codigo, cant] = c.split(' '); r.items.push({ codigo, cant: Number(cant) || 1, catalogo: '', desc: cods.length === descs.length ? descs[i] : '', ok: true, duda: true }); });
+    }
+    return r;
+  }
+
+  return { parseRemito, DIAS, DIAS_LARGO, MESES, pad, ymd, parse, today, addDays, dow, isWeekend, ddmm, ddmmyy, largo, excelDate, toMin, frac, fmtHs,
     periodOf, periodRange, shiftPeriod, TIPOS, SIN_TRABAJO, VIAJA, times, calcDay, money, num, safe, esc, CONCEPTOS, TIPOS_SERVICE,
     TRASLADO_SERVICE, TRASLADO_VIAJE, ESTADOS, estadoDe };
 })();

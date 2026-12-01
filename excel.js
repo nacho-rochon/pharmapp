@@ -297,7 +297,7 @@ const XL = (() => {
   }
 
   // ---------- Resumen de órdenes de service ----------
-  async function buildServices({ services, title, photoNames }) {
+  async function buildServices({ services, title, photoNames, remitos }) {
     const wb = new (lib().Workbook)();
     const ws = wb.addWorksheet('Services');
     ws.addRow([title]).font = { bold: true, size: 14 };
@@ -320,6 +320,24 @@ const XL = (() => {
     }
     cols.forEach((c, i) => { ws.getColumn(i + 1).width = c[1]; });
     ws.views = [{ state: 'frozen', ySplit: 3 }];
+    if (remitos && remitos.length) {
+      const wr = wb.addWorksheet('Remitos');
+      wr.addRow(['Remitos – ' + title]).font = { bold: true, size: 14 };
+      wr.addRow(['Leídos de las fotos de los remitos. Revisar los que digan "Sin revisar".']).font = { italic: true, color: { argb: 'FF666666' } };
+      const rc = [['Fecha remito', 11, r => r.fecha ? U.excelDate(r.fecha) : null], ['N° remito', 15, r => r.numero], ['Cliente (remito)', 34, r => r.cliente],
+        ['Código', 9, r => r.codigo], ['Cant.', 6, r => r.cant], ['Catálogo', 16, r => r.catalogo], ['Descripción', 46, r => r.desc],
+        ['N.P.', 9, r => r.np], ['Service', 34, r => r.sv], ['Estado', 12, r => r.estado], ['Foto', 36, r => r.foto]];
+      const hr = wr.addRow(rc.map(c => c[0]));
+      hr.eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0B5CAB' } }; c.alignment = { vertical: 'middle', wrapText: true }; });
+      for (const r of remitos) {
+        const row = wr.addRow(rc.map(c => { const x = c[2](r); return x === undefined || x === '' ? null : x; }));
+        row.getCell(1).numFmt = 'dd/mm/yy';
+        row.eachCell(c => { c.alignment = { vertical: 'top', wrapText: true }; });
+        if (r.estado !== 'Revisado') row.getCell(10).font = { color: { argb: 'FFC2410C' }, bold: true };
+      }
+      rc.forEach((c, i) => { wr.getColumn(i + 1).width = c[1]; });
+      wr.views = [{ state: 'frozen', ySplit: 3 }];
+    }
     return wb.xlsx.writeBuffer();
   }
 

@@ -26,7 +26,7 @@
     $('#sheetBox').scrollTop = 0;
     if (onReady) onReady($('#sheetBox'));
   }
-  const closeSheet = () => { $('#sheet').classList.add('hidden'); $('#sheetBox').innerHTML = ''; pendingPhotos = []; };
+  const closeSheet = () => { $('#sheet').classList.add('hidden'); $('#sheetBox').innerHTML = ''; pendingPhotos = []; pendingRemitos = []; };
   const val = id => { const el = document.getElementById(id); return el ? el.value.trim() : ''; };
   const objURL = blob => { const u = URL.createObjectURL(blob); S.urls.push(u); return u; };
   const freeURLs = () => { S.urls.forEach(u => URL.revokeObjectURL(u)); S.urls = []; };
@@ -36,6 +36,7 @@
 
   // ---------- fotos ----------
   let pendingPhotos = []; // fotos tomadas en el formulario abierto, antes de guardar
+  let pendingRemitos = []; // fotos de remitos del formulario de service abierto
   async function compress(file) {
     try {
       const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
@@ -53,14 +54,16 @@
       inp.click();
     });
   }
-  function thumbsHTML(existing, pend) {
-    const a = (existing || []).map(p => `<div class="th"><img src="${objURL(p.blob)}" alt=""><button class="x" data-act="delPhoto" data-id="${p.id}">×</button><span class="cl">${p.synced ? '☁️' : '⏳'}</span></div>`);
-    const b = (pend || []).map((blob, i) => `<div class="th"><img src="${objURL(blob)}" alt=""><button class="x" data-act="delPend" data-i="${i}">×</button></div>`);
+  function thumbsHTML(existing, pend, rem) {
+    const r = rem ? ' data-r="1"' : '';
+    const a = (existing || []).map(p => `<div class="th"><img src="${objURL(p.blob)}" alt=""><button class="x" data-act="delPhoto" data-id="${p.id}"${r}>×</button><span class="cl">${p.synced ? '☁️' : '⏳'}</span></div>`);
+    const b = (pend || []).map((blob, i) => `<div class="th"><img src="${objURL(blob)}" alt=""><button class="x" data-act="delPend" data-i="${i}"${r}>×</button></div>`);
     return a.concat(b).join('');
   }
   async function storePhotos(kind, refId) {
     for (const blob of pendingPhotos) await DB.put('photos', { id: DB.id(), kind, refId, blob, created: Date.now(), synced: false });
     pendingPhotos = [];
+    if (kind === 'service') { for (const blob of pendingRemitos) await DB.put('photos', { id: DB.id(), kind: 'remito', refId: 'rem:' + refId, blob, created: Date.now(), synced: false }); pendingRemitos = []; }
     syncSoon();
   }
   const photosOf = async refId => (await DB.all('photos')).filter(p => p.refId === refId).sort((a, b) => a.created - b.created);
@@ -106,6 +109,12 @@
       const P = U.periodRange(U.periodOf(v.fecha, S.cfg.cierre), S.cfg.cierre);
       const n = (await photosOf(v.id)).findIndex(x => x.id === p.id) + 1;
       return { folder: `${root}${P.key} ${P.mesFin}/Services`, name: U.safe(`${v.fecha} ${v.cliente || ''} ${v.equipo || ''} hoja ${n}`) + '.jpg' };
+    }
+    if (p.kind === 'remito') {
+      const v = await DB.get('services', p.refId.slice(4)); if (!v) return null;
+      const P = U.periodRange(U.periodOf(v.fecha, S.cfg.cierre), S.cfg.cierre);
+      const n = (await photosOf(p.refId)).findIndex(x => x.id === p.id) + 1;
+      return { folder: `${P.key} ${P.mesFin}/Remitos`, name: U.safe(`${v.fecha} ${v.cliente || ''} ${v.equipo || ''} remito ${n}`) + '.jpg' };
     }
     if (p.kind === 'estudio') {
       const d = p.refId.slice(4);
@@ -339,7 +348,7 @@
     const row = t => {
       const tot = ex.filter(e => e.tripId === t.id).reduce((a, e) => a + (Number(e.monto) || 0), 0);
       return `<li data-act="openTrip" data-id="${t.id}"><div class="grow"><div class="t">${E(tripName(t))}</div>
-        <div class="s">${U.ddmm(t.desde)}${t.hasta && t.hasta !== t.desde ? ' al ' + U.ddmm(t.hasta) : ''}${t.traslado ? ' · ' + E(t.traslado) : ''} · ${t.estado === 'cerrado' ? 'terminado' : 'en curso'}${t.saldoIda == null ? ' · ⚠️ falta saldo' : ''}</div></div>
+        <div class="s">${U.ddmmyy(t.desde)}${t.hasta && t.hasta !== t.desde ? ' al ' + U.ddmm(t.hasta) : ''}${t.fechaAprox ? ' (aprox.)' : ''}${t.traslado ? ' · ' + E(t.traslado) : ''} · ${t.importado ? '📥 importado' : t.estado === 'cerrado' ? 'terminado' : 'en curso'}${t.saldoIda == null && !t.importado ? ' · ⚠️ falta saldo' : ''}</div></div>
         <span class="amount">${U.money(tot)}</span></li>`;
     };
     const open = list.filter(t => t.estado !== 'cerrado'), done = list.filter(t => t.estado === 'cerrado');
@@ -384,7 +393,8 @@
     const esperado = t.saldoIda != null ? t.saldoIda - visa : null;
     let h = `<button class="btn ghost" data-act="backTrips" style="width:auto;min-height:36px;padding:6px 12px">‹ Viajes</button>
       <h2>${E(tripName(t))}</h2><div class="mute">${U.ddmmyy(t.desde)}${t.hasta && t.hasta !== t.desde ? ' al ' + U.ddmmyy(t.hasta) : ''}${t.cliente ? ' · ' + E(t.cliente) : ''}${t.traslado ? ' · 🚘 ' + E(t.traslado) : ''} · <a href="#" data-act="editTrip" data-id="${id}">editar</a></div>`;
-    if (t.saldoIda == null) h += `<div class="banner warn" style="margin-top:10px">💳 <b>Falta el saldo de la VISA al salir.</b> Anotalo antes de gastar. <button class="btn pri" style="margin-top:8px" data-act="editTrip" data-id="${id}">Anotar saldo</button></div>`;
+    if (t.importado) h += `<div class="banner ok" style="margin-top:10px">📥 Importado del resumen de viajes de BASE COMUN${t.fechaAprox ? ' (fecha aproximada)' : ''}. No se cargaron días, horas ni km.${t.historial ? `<div class="small">Casos del HISTORIAL: ${E(t.historial)}</div>` : ''}</div>`;
+    else if (t.saldoIda == null) h += `<div class="banner warn" style="margin-top:10px">💳 <b>Falta el saldo de la VISA al salir.</b> Anotalo antes de gastar. <button class="btn pri" style="margin-top:8px" data-act="editTrip" data-id="${id}">Anotar saldo</button></div>`;
     h += `<div class="card" style="margin-top:10px"><div class="grid2">
       <div><div class="mute small">Saldo al ir</div><b>${t.saldoIda != null ? U.money(t.saldoIda) : '—'}</b></div>
       <div><div class="mute small">Gastos VISA</div><b>${U.money(visa)}</b></div>
@@ -499,9 +509,9 @@
     for (const [k, vs] of Object.entries(groups)) {
       const P = U.periodRange(k, S.cfg.cierre);
       h += `<h3>${P.mesFin} ${P.year} <span class="mute small">(${vs.length})</span></h3><div class="card"><ul class="list">${vs.map(v => {
-        const ph = photos.filter(p => p.refId === v.id);
+        const ph = photos.filter(p => p.refId === v.id), rm = photos.filter(p => p.refId === 'rem:' + v.id);
         return `<li data-act="editService" data-id="${v.id}"><div class="grow"><div class="t">${E(v.cliente || 'Sin cliente')} · ${E(v.equipo || '')}</div>
-          <div class="s">${U.ddmm(v.fecha)} · ${E(v.tipo || '')}${v.traslado ? ' · ' + E(v.traslado) : ''} · ${baseIcon(v)} ${ph.length ? `📷 ${ph.length} ${ph.every(p => p.synced) ? '☁️' : '⏳'}` : '⚠️ sin foto firmada'}</div></div>›</li>`;
+          <div class="s">${U.ddmm(v.fecha)} · ${E(v.tipo || '')}${v.traslado ? ' · ' + E(v.traslado) : ''} · ${baseIcon(v)} ${ph.length ? `📷 ${ph.length} ${ph.every(p => p.synced) ? '☁️' : '⏳'}` : '⚠️ sin foto firmada'}${rm.length ? ` · 🧾 ${rm.length}` : ''}</div></div>›</li>`;
       }).join('')}</ul></div>`;
     }
     return h;
@@ -569,11 +579,12 @@
     v = v || Object.assign({ fecha: U.today(), tipo: '', estado: 'Resuelto' }, preset);
     if (!v.id && v.tripId) { const t = tr.find(x => x.id === v.tripId); if (t) { v.cliente = v.cliente || t.cliente || ''; v.localidad = v.localidad || t.localidad || ''; } }
     const existing = v.id ? await photosOf(v.id) : [];
+    const remitos = v.id ? await photosOf('rem:' + v.id) : [];
     const est = U.estadoDe(v);
     const provs = [...new Set(S.indice.map(e => e.proveedor).concat(uniq('marca')))];
     const mods = [...new Set(S.indice.map(e => e.modelo).concat(uniq('modelo')))];
     const baseOn = !v.baseOff;
-    pendingPhotos = [];
+    pendingPhotos = []; pendingRemitos = [];
     openSheet(v.id ? 'Orden de service' : 'Nueva orden de service', `
       <div class="grid2"><div><label>Fecha</label><input type="date" id="sFecha" value="${E(v.fecha)}"></div>
       <div><label>Viaje</label><select id="sTrip"><option value="">— ninguno —</option>${tr.slice(0, 30).map(t => `<option value="${t.id}" ${t.id === v.tripId ? 'selected' : ''}>${E(tripName(t))} ${U.ddmm(t.desde)}</option>`).join('')}</select></div></div>
@@ -605,6 +616,10 @@
       <label>Foto de la hoja firmada</label>
       <div class="btns two"><button class="btn pri" data-act="addPhoto" data-cam="1">📷 Sacar foto</button><button class="btn" data-act="addPhoto">🖼️ Galería</button></div>
       <div class="thumbs" id="thumbs">${thumbsHTML(existing, [])}</div>
+      <label>🧾 Foto del remito (opcional)</label>
+      <div class="mute small">A fin de mes, en la pestaña Mes, se leen y se arma la lista de remitos con fecha, número y artículos. Sacale a la hoja entera, plana y con buena luz.</div>
+      <div class="btns two"><button class="btn" data-act="addPhoto" data-cam="1" data-r="1">📷 Foto del remito</button><button class="btn" data-act="addPhoto" data-r="1">🖼️ Galería</button></div>
+      <div class="thumbs" id="thumbsR">${thumbsHTML(remitos, [], true)}</div>
       <div class="btns"><button class="btn pri big" data-act="saveService" data-id="${v.id || ''}">Guardar orden</button>
       ${v.id ? `<button class="btn bad" data-act="delService" data-id="${v.id}">Borrar orden</button>` : ''}</div>`, box => {
       const tras = () => { const on = box.querySelector('#sTras .on'); box.querySelector('#sTVBox').style.display = on && on.dataset.v === 'Asistencia virtual' ? 'none' : ''; };
@@ -651,15 +666,16 @@
     await storePhotos('service', v.id);
     closeSheet(); toast(hadPhotos ? 'Orden guardada ✓' : '⚠️ Guardada sin foto de la hoja firmada', 3500); render();
   }
-  async function addServicesToZip(folder, svcs, title) {
+  async function addServicesToZip(folder, svcs, title, rems) {
     const names = {};
+    for (const { p } of rems || []) { const d = await describePhoto(p); folder.folder('Remitos').file(d ? d.name : p.id + '.jpg', p.blob); }
     const trs = await DB.all('trips');
     for (const v of svcs) {
       v.tripName = (trs.find(t => t.id === v.tripId) || {}).motivo || '';
       names[v.id] = [];
       for (const p of await photosOf(v.id)) { const d = await describePhoto(p); const n = d ? d.name : p.id + '.jpg'; folder.file(n, p.blob); names[v.id].push(n); }
     }
-    folder.file(U.safe(title) + '.xlsx', await XL.buildServices({ services: svcs, title, photoNames: names }));
+    folder.file(U.safe(title) + '.xlsx', await XL.buildServices({ services: svcs, title, photoNames: names, remitos: remitoRows(rems || []) }));
   }
 
   // =====================================================================
@@ -748,6 +764,91 @@
   }
 
   // =====================================================================
+  // REMITOS (fotos en las órdenes de service, se leen con el OCR de Drive)
+  // =====================================================================
+  async function remitosDe(P) {
+    const by = {}; for (const v of await DB.all('services')) if (v.fecha >= P.start && v.fecha <= P.end) by[v.id] = v;
+    return (await DB.all('photos')).filter(p => p.kind === 'remito' && by[String(p.refId).slice(4)])
+      .map(p => ({ p, v: by[p.refId.slice(4)] })).sort((a, b) => (a.v.fecha + a.p.created).localeCompare(b.v.fecha + b.p.created));
+  }
+  // lee los remitos que faltan; devuelve cuántos leyó (o tira error)
+  async function leerRemitos(P) {
+    const list = (await remitosDe(P)).filter(x => !x.p.remito);
+    if (!list.length) return 0;
+    if (!Drive.configured(S.cfg)) throw new Error('Para leer los remitos primero conectá Google Drive (Más → Configurar Drive).');
+    if (!navigator.onLine) throw new Error('Sin internet: los remitos se leen cuando tengas señal.');
+    let n = 0;
+    for (const { p } of list) {
+      try { p.ocrTexto = await Drive.ocr(S.cfg, p); p.remito = U.parseRemito(p.ocrTexto); p.ocrErr = ''; n++; }
+      catch (e) { p.ocrErr = e.message; await DB.put('photos', p); throw e; }
+      await DB.put('photos', p);
+      toast(`Leyendo remitos… ${n} de ${list.length}`, 20000);
+    }
+    return n;
+  }
+  const svLabel = v => `${U.ddmm(v.fecha)} · ${v.cliente || 'Sin cliente'}${v.equipo ? ' · ' + v.equipo : ''}`;
+  async function revisarRemitos() {
+    const P = U.periodRange(S.period, S.cfg.cierre);
+    const list = await remitosDe(P);
+    openSheet('Remitos del mes', `
+      <div class="mute small">Revisá lo que se leyó. <b>Destildá los renglones tachados</b> o que no correspondan y corregí lo que esté mal. Lo que quede tildado sale en la hoja "Remitos" del resumen de services.</div>
+      ${list.map(({ p, v }, i) => {
+        const r = p.remito;
+        return `<div class="card rem" data-i="${i}" data-id="${p.id}" style="margin-top:12px">
+          <div class="t"><b>${E(svLabel(v))}</b> ${r && r.revisado ? '<span class="mute small">✓ revisado</span>' : ''}</div>
+          <img src="${objURL(p.blob)}" alt="" style="width:100%;max-height:260px;object-fit:contain;margin:8px 0;border-radius:8px;background:#eee">
+          ${!r ? `<div class="banner warn">${p.ocrErr ? '⚠️ ' + E(p.ocrErr) : 'Todavía no se leyó.'}</div>` : `
+          <div class="grid2"><div><label>N° de remito</label><input class="rNum" value="${E(r.numero)}" placeholder="0012-00000000"></div>
+          <div><label>Fecha</label><input type="date" class="rFec" value="${E(r.fecha)}"></div></div>
+          <label>Cliente</label><input class="rCli" value="${E([r.codCliente, r.cliente].filter(Boolean).join(' - '))}">
+          <label>Artículos</label><div class="rItems">${(r.items || []).map(it => remItemHTML(it)).join('')}</div>
+          <button class="btn ghost" data-act="remAddItem" style="min-height:36px">➕ Agregar renglón</button>
+          <details style="margin-top:6px"><summary class="mute small">Texto leído</summary><pre class="code">${E(p.ocrTexto || '')}</pre></details>`}
+        </div>`;
+      }).join('') || '<div class="empty">No hay fotos de remitos en este período.</div>'}
+      <div class="btns"><button class="btn pri big" data-act="remSave">Guardar revisión</button></div>`);
+  }
+  const remItemHTML = it => `<div class="rIt" style="display:grid;grid-template-columns:28px 70px 44px 1fr;gap:6px;align-items:center;margin:4px 0">
+    <input type="checkbox" class="iOk" style="width:22px;height:22px" ${it.ok !== false ? 'checked' : ''}>
+    <input class="iCod" value="${E(it.codigo || '')}" inputmode="numeric" placeholder="Cód.">
+    <input class="iCant" value="${E(it.cant ?? 1)}" inputmode="decimal">
+    <input class="iDesc" value="${E([it.catalogo, it.desc].filter(Boolean).join(' · '))}" placeholder="Descripción"${it.duda ? ' style="border-color:#d97706"' : ''}></div>`;
+  async function saveRemitos() {
+    for (const box of document.querySelectorAll('.card.rem')) {
+      const p = await DB.get('photos', box.dataset.id); if (!p || !p.remito) continue;
+      const q = c => box.querySelector(c).value.trim();
+      const cli = q('.rCli'), m = cli.match(/^(\d{2,6})\s*-\s*(.+)$/);
+      Object.assign(p.remito, { numero: q('.rNum'), fecha: q('.rFec'), codCliente: m ? m[1] : '', cliente: m ? m[2] : cli, revisado: true,
+        items: [...box.querySelectorAll('.rIt')].map(x => {
+          const d = x.querySelector('.iDesc').value.trim(), k = d.indexOf(' · ');
+          return { ok: x.querySelector('.iOk').checked, codigo: x.querySelector('.iCod').value.trim(), cant: U.num(x.querySelector('.iCant').value) ?? 1,
+            catalogo: k > 0 ? d.slice(0, k) : '', desc: k > 0 ? d.slice(k + 3) : d };
+        }).filter(x => x.codigo || x.desc) });
+      await DB.put('photos', p);
+    }
+    closeSheet(); toast('Remitos revisados ✓'); render();
+  }
+  // filas para la hoja "Remitos" del resumen de services
+  function remitoRows(list) {
+    const out = [];
+    for (const { p, v } of list) {
+      const r = p.remito, sv = svLabel(v);
+      if (!r) { out.push({ sv, estado: 'Sin leer', foto: p.driveName || '' }); continue; }
+      const its = (r.items || []).filter(x => x.ok !== false);
+      const base = { sv, fecha: r.fecha, numero: r.numero, cliente: [r.codCliente, r.cliente].filter(Boolean).join(' - '), np: r.np || '', estado: r.revisado ? 'Revisado' : 'Sin revisar', foto: p.driveName || '' };
+      if (!its.length) out.push(base);
+      for (const it of its) out.push(Object.assign({}, base, { codigo: it.codigo, cant: it.cant, catalogo: it.catalogo, desc: it.desc }));
+    }
+    return out;
+  }
+  // antes de exportar: lee lo que falte (si se puede) y arma las filas
+  async function remitosParaExportar(P) {
+    try { const n = await leerRemitos(P); if (n) toast(`${n} remito(s) leídos ✓`); }
+    catch (e) { toast('Remitos: ' + e.message, 6000); }
+    return await remitosDe(P);
+  }
+
+  // =====================================================================
   // PESTAÑA MES (cierre mensual)
   // =====================================================================
   async function viewMes() {
@@ -770,6 +871,12 @@
       <div class="kpis"><div class="kpi"><b>${trab}</b><span>días trabajados</span></div><div class="kpi"><b>${U.fmtHs(extra)}</b><span>hs extra</span></div><div class="kpi"><b>${trs.length}</b><span>viajes</span></div>
       <div class="kpi"><b>${svcs.length}</b><span>services</span></div><div class="kpi"><b>${km}</b><span>km recorridos</span></div><div class="kpi"><b>${pendFotos}</b><span>fotos sin subir</span></div></div>`;
     if (sinFoto) h += `<div class="banner warn">${sinFoto} orden(es) de service sin foto de la hoja firmada.</div>`;
+    const rems = await remitosDe(P);
+    if (rems.length) {
+      const leidos = rems.filter(x => x.p.remito).length, rev = rems.filter(x => x.p.remito && x.p.remito.revisado).length;
+      h += `<div class="card"><b>🧾 Remitos: ${rems.length}</b><div class="mute small">Leídos ${leidos} · revisados ${rev}. Al armar la carpeta del mes o guardar el cierre en Drive se leen los que falten.</div>
+        <div class="btns two">${leidos < rems.length ? '<button class="btn pri" data-act="remLeer">Leer remitos</button>' : ''}<button class="btn" data-act="remRevisar">Revisar remitos</button></div></div>`;
+    }
     if (sinCargar.length) h += `<div class="card"><label style="margin:0;display:flex;gap:10px;align-items:center;color:var(--ink);font-size:15px"><input type="checkbox" id="fillMissing" style="width:22px;height:22px" ${S.fillMissing ? 'checked' : ''}>
       Completar los ${sinCargar.length} días hábiles sin cargar como jornada normal (${S.cfg.inicio} a ${S.cfg.fin})</label>
       <div class="mute small" style="margin-top:6px">${sinCargar.map(U.ddmm).join(', ')}</div></div>`;
@@ -795,7 +902,7 @@
     const h = await genHoras(); if (!h) return null;
     f.file(h.filename, h.buffer);
     const svcs = (await DB.all('services')).filter(v => v.fecha >= P.start && v.fecha <= P.end).sort((a, b) => a.fecha.localeCompare(b.fecha));
-    await addServicesToZip(f.folder('Services'), svcs, `Resumen services ${P.mesFin} ${P.year}`);
+    await addServicesToZip(f.folder('Services'), svcs, `Resumen services ${P.mesFin} ${P.year}`, await remitosParaExportar(P));
     for (const d of P.days) for (const p of await photosOf('day:' + d)) { const x = await describePhoto(p); f.folder('Licencias por estudio').file(x ? x.name : p.id + '.jpg', p.blob); }
     const trs = (await trips()).filter(t => t.desde >= P.start && t.desde <= P.end);
     for (const t of trs) {
@@ -840,11 +947,30 @@
       <label>Carpeta BASE COMUN (link, opcional)</label><input id="cBase" value="${E(c.baseComun || '')}" placeholder="Si lo dejás vacío, la busca por nombre">
       <div class="btns"><button class="btn pri" data-act="saveBase">Guardar</button>
       ${Drive.configured(c) ? `<button class="btn" data-act="baseNow">📚 Mandar pendientes ahora</button><button class="btn" data-act="baseIndice">🔄 Actualizar lista de equipos (INDICE)</button>
-      <button class="btn ghost" data-act="baseOld">Mandar también los services que cargué antes</button>` : ''}</div></div>`;
+      <button class="btn ghost" data-act="baseOld">Mandar también los services que cargué antes</button>
+      <button class="btn" data-act="importViajes">🧳 Importar viajes de service (2025–2026)</button>` : ''}</div></div>`;
     h += `<h2>Copia de seguridad</h2><div class="card"><div class="mute small">Todo se guarda en este celu. Además de Drive, podés bajar una copia de tus datos (sin fotos) o restaurarla en otro celu.</div>
       <div class="btns two"><button class="btn" data-act="exportJson">⬇️ Exportar datos</button><button class="btn" data-act="importJson">⬆️ Restaurar</button></div></div>
-      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v13 · funciona sin internet</div>`;
+      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v14 · funciona sin internet</div>`;
     return h;
+  }
+  async function importViajes() {
+    if (!Drive.configured(S.cfg)) return toast('Primero conectá Google Drive (más abajo).', 4000);
+    if (!navigator.onLine) return toast('Sin internet: probá cuando tengas señal');
+    toast('Buscando los viajes en BASE COMUN…', 15000);
+    let j;
+    try { j = await Drive.viajes(S.cfg); } catch (e) { return toast('No se pudo: ' + e.message, 7000); }
+    const list = (j && j.viajes) || [];
+    const ex = await DB.all('trips');
+    const loc = x => norm(x).normalize('NFD').replace(/[^a-z]/g, '');
+    const ya = v => ex.some(t => (v.importId && t.importId === v.importId) ||
+      (loc(t.localidad) === loc(v.localidad) && t.desde <= (v.hasta || v.desde) && (t.hasta || t.desde) >= v.desde));
+    const nuevos = list.filter(v => v.desde && !ya(v));
+    if (!nuevos.length) return toast(`Ya tenías los ${list.length} viajes cargados ✓`, 4000);
+    if (!ask(`Se van a agregar ${nuevos.length} viaje(s) a la pestaña Viajes${list.length > nuevos.length ? ` (${list.length - nuevos.length} ya estaban)` : ''}.\n\nSolo quedan anotados: no se cargan días ni horas, ni km, ni rendiciones.\n\n¿Seguir?`)) return;
+    for (const v of nuevos) await DB.put('trips', { id: DB.id(), importId: v.importId, importado: true, motivo: v.motivo || '', localidad: v.localidad || '', cliente: v.cliente || '',
+      desde: v.desde, hasta: v.hasta || v.desde, traslado: '', estado: 'cerrado', historial: v.historial || '', fechaAprox: !!v.fechaAprox, saldoIda: null, created: Date.now() });
+    toast(`${nuevos.length} viaje(s) importados ✓`, 4000); render();
   }
   async function clientForm(id) {
     const c = (id && await DB.get('clients', id)) || {};
@@ -858,13 +984,15 @@
     if (!S.cfg.driveToken) { S.cfg.driveToken = Array.from(crypto.getRandomValues(new Uint8Array(12))).map(b => b.toString(16).padStart(2, '0')).join(''); saveCfg(); }
     const code = Drive.scriptCode(S.cfg.driveToken, S.cfg.driveRoot);
     openSheet('Configurar Google Drive', `
-      ${Drive.configured(S.cfg) ? `<div class="banner ok"><b>¿Ya lo tenías configurado?</b> Para mandar mails y guardar los services en BASE COMUN hay que actualizar el script (versión 5) una vez:
+      ${Drive.configured(S.cfg) ? `<div class="banner ok"><b>¿Ya lo tenías configurado?</b> Para leer los remitos e importar los viajes hay que actualizar el script (versión 6) una vez:
         <ol style="padding-left:20px;margin:6px 0">
           <li>Entrá a <b>script.google.com</b> y abrí tu proyecto de Pharmapp.</li>
           <li>Borrá todo el código, pegá el de abajo (botón Copiar) y guardá 💾.</li>
           <li><b>Implementar → Gestionar implementaciones → ✏️ editar</b>. En "Versión" elegí <b>Nueva versión</b> y tocá <b>Implementar</b>.</li>
           <li>Dar el permiso de mail: arriba, al lado de ▶ Ejecutar, elegí la función <b>probarMail</b> y tocá <b>▶ Ejecutar</b> → <b>Revisar permisos</b> → tu cuenta → (si dice "Google no verificó esta app": Configuración avanzada → Ir a …) → <b>Permitir</b>. Te llega un mail de prueba a tu casilla.</li>
-          <li>Dar el permiso de BASE COMUN: elegí la función <b>probarBase</b> y tocá <b>▶ Ejecutar</b> → aceptá los permisos igual que antes. Crea la planilla HISTORIAL DE SERVICES si no existe.</li></ol>
+          <li>Dar el permiso de BASE COMUN: elegí la función <b>probarBase</b> y tocá <b>▶ Ejecutar</b> → aceptá los permisos igual que antes. Crea la planilla HISTORIAL DE SERVICES si no existe.</li>
+          <li>Dar el permiso para leer remitos: elegí la función <b>probarOcr</b> y tocá <b>▶ Ejecutar</b> → aceptá los permisos. En el registro tiene que decir "Lectura de remitos OK".</li></ol>
+        Si ya habías hecho los pasos 4 y 5 antes, alcanza con los pasos 1, 2, 3 y 6.
         La URL no cambia, no hay que tocar nada más acá.</div>` : ''}
       <div class="mute">Se hace una sola vez, mejor desde la compu:</div>
       <ol style="padding-left:20px;margin:8px 0">
@@ -958,9 +1086,10 @@
     if (S.tab === 'problemas') refreshHist(false).then(ch => { if (ch && S.tab === 'problemas') render(); });
     Drive.sync && paintPill(Drive.state());
   }
-  async function refreshThumbs(existingGetter) {
-    const box = $('#thumbs'); if (!box) return;
-    box.innerHTML = thumbsHTML(existingGetter ? await existingGetter() : [], pendingPhotos);
+  async function refreshThumbs(rem) {
+    const box = $(rem ? '#thumbsR' : '#thumbs'); if (!box) return;
+    const ref = currentRefId ? (rem ? 'rem:' + currentRefId : currentRefId) : null;
+    box.innerHTML = thumbsHTML(ref ? await photosOf(ref) : [], rem ? pendingRemitos : pendingPhotos, !!rem);
   }
   let currentRefId = null;
 
@@ -1018,10 +1147,10 @@
     newService: el => serviceForm(null, { fecha: el.dataset.fecha || U.today(), tripId: el.dataset.trip || null }),
     editService: async el => { currentRefId = el.dataset.id; serviceForm(await DB.get('services', el.dataset.id)); },
     saveService: el => saveService(el.dataset.id),
-    delService: async el => { if (!ask('¿Borrar esta orden de service?')) return; await DB.del('services', el.dataset.id); for (const p of await photosOf(el.dataset.id)) if (!p.synced) await DB.del('photos', p.id); closeSheet(); render(); },
-    addPhoto: async el => { const got = await pickPhotos(!!el.dataset.cam); pendingPhotos.push(...got); refreshThumbs(currentRefId ? () => photosOf(currentRefId) : null); },
-    delPend: el => { pendingPhotos.splice(Number(el.dataset.i), 1); refreshThumbs(currentRefId ? () => photosOf(currentRefId) : null); },
-    delPhoto: async el => { if (!ask('¿Quitar esta foto? (si ya se subió, en Drive queda)')) return; await DB.del('photos', el.dataset.id); refreshThumbs(currentRefId ? () => photosOf(currentRefId) : null); },
+    delService: async el => { if (!ask('¿Borrar esta orden de service?')) return; await DB.del('services', el.dataset.id); for (const p of (await photosOf(el.dataset.id)).concat(await photosOf('rem:' + el.dataset.id))) if (!p.synced) await DB.del('photos', p.id); closeSheet(); render(); },
+    addPhoto: async el => { const got = await pickPhotos(!!el.dataset.cam); (el.dataset.r ? pendingRemitos : pendingPhotos).push(...got); refreshThumbs(el.dataset.r); },
+    delPend: el => { (el.dataset.r ? pendingRemitos : pendingPhotos).splice(Number(el.dataset.i), 1); refreshThumbs(el.dataset.r); },
+    delPhoto: async el => { if (!ask('¿Quitar esta foto? (si ya se subió, en Drive queda)')) return; await DB.del('photos', el.dataset.id); refreshThumbs(el.dataset.r); },
     pickChip: el => { el.parentElement.querySelectorAll('.chip').forEach(c => c.classList.remove('on')); el.classList.add('on'); },
     pickTras: el => { el.parentElement.querySelectorAll('button').forEach(c => c.classList.toggle('on', c === el && !el.classList.contains('on'))); if (serviceForm.tras) serviceForm.tras(); },
     saveBase: async () => { S.cfg.baseComun = val('cBase'); await saveCfg(); toast('Guardado ✓'); refreshIndice(true).then(render); },
@@ -1045,6 +1174,15 @@
     delProblema: async el => { if (!ask('¿Borrar este problema del celu? (si ya se mandó, en BASE COMUN queda)')) return; await DB.del('problemas', el.dataset.id); closeSheet(); render(); },
     pFiltro: el => { S.pFiltro = el.dataset.v; render(); },
     histNow: async () => { if (!navigator.onLine) return toast('Sin internet'); toast('Actualizando…'); await refreshHist(true); render(); },
+    remLeer: async () => {
+      try { toast('Leyendo remitos…', 20000); const n = await leerRemitos(U.periodRange(S.period, S.cfg.cierre)); toast(n ? `${n} remito(s) leídos ✓ Revisalos antes de exportar.` : 'No había remitos para leer', 4000); }
+      catch (e) { toast(e.message, 7000); }
+      render();
+    },
+    remRevisar: () => revisarRemitos(),
+    remSave: () => saveRemitos(),
+    remAddItem: el => { el.previousElementSibling.insertAdjacentHTML('beforeend', remItemHTML({ ok: true, cant: 1 })); },
+    importViajes: () => importViajes(),
     pickSeg: el => { el.parentElement.querySelectorAll('button').forEach(c => c.classList.remove('on')); el.classList.add('on'); },
     perPrev: () => { S.period = U.shiftPeriod(S.period, -1); render(); },
     perNext: () => { S.period = U.shiftPeriod(S.period, 1); render(); },
@@ -1061,8 +1199,9 @@
         const trs = await DB.all('trips');
         svcs.forEach(v => { v.tripName = (trs.find(t => t.id === v.tripId) || {}).motivo || ''; });
         const names = {}; for (const v of svcs) names[v.id] = (await photosOf(v.id)).map(p => p.driveName || '').filter(Boolean);
-        await Drive.upload(S.cfg, folder, U.safe(`Resumen services ${P.mesFin} ${P.year}`) + '.xlsx', xblob(await XL.buildServices({ services: svcs, title: `Resumen services ${P.mesFin} ${P.year}`, photoNames: names })), true);
-        await Drive.sync(S.cfg, describePhoto, backupData);
+        await Drive.sync(S.cfg, describePhoto, backupData); // primero se suben las fotos (así los remitos se leen desde Drive)
+        const rems = await remitosParaExportar(P);
+        await Drive.upload(S.cfg, folder, U.safe(`Resumen services ${P.mesFin} ${P.year}`) + '.xlsx', xblob(await XL.buildServices({ services: svcs, title: `Resumen services ${P.mesFin} ${P.year}`, photoNames: names, remitos: remitoRows(rems) })), true);
         toast(`✅ Cierre guardado en Drive: Pharmapp/${folder}`, 5000);
       } catch (e) { toast('Error: ' + e.message, 5000); }
     },
