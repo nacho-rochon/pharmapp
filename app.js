@@ -375,7 +375,8 @@
     const ex = await DB.all('expenses');
     let h = `<h2>Viajes y gastos</h2>
       <div class="banner warn">💳 Antes de salir: <b>anotá el saldo de la VISA</b> al crear el viaje.</div>
-      <div class="btns two"><button class="btn pri big" data-act="newTrip">➕ Nuevo viaje</button><button class="btn big" data-act="newExpense" data-trip="">💳 Gasto sin viaje</button></div>`;
+      <div class="btns two"><button class="btn pri big" data-act="newTrip">➕ Nuevo viaje</button><button class="btn big" data-act="newExpense" data-trip="">💳 Gasto sin viaje</button></div>
+      ${await visaCard()}`;
     const loc = ex.filter(e => !e.tripId).sort((a, b) => (b.fecha + b.created).localeCompare(a.fecha + a.created));
     if (loc.length) {
       const pend = loc.filter(e => !e.rendido), rend = loc.filter(e => e.rendido);
@@ -399,7 +400,8 @@
   async function tripForm(t) {
     const cl = await clients();
     const opts = clientOptions(cl);
-    t = t || { desde: U.today(), hasta: U.today() };
+    const st = t ? null : await visaEstado();
+    t = t || { desde: U.today(), hasta: U.today(), saldoIda: st ? st.saldo : null };
     openSheet(t.id ? 'Editar viaje' : 'Nuevo viaje', `
       ${t.id ? '' : '<div class="banner warn">⏰ <b>Recordatorio:</b> antes de salir, fijate el saldo disponible de la VISA de la empresa y anotalo acá abajo.</div>'}
       <label>Motivo (equipo / cliente)</label><input id="tMot" placeholder="Ej: AU700 Cura" value="${E(t.motivo || '')}">
@@ -409,13 +411,16 @@
       <label>Cliente</label><input id="tCli" list="tlCli" value="${E(t.cliente || '')}"><datalist id="tlCli">${opts.map(o => `<option value="${E(o.nombre)}">${E(o.localidad)}</option>`).join('')}</datalist>
       <div class="grid2"><div><label>Desde</label><input type="date" id="tDes" value="${E(t.desde)}"></div><div><label>Hasta</label><input type="date" id="tHas" value="${E(t.hasta || t.desde)}"></div></div>
       <label>💳 Saldo VISA al salir ($)</label><input inputmode="decimal" id="tSal" placeholder="Ej: 333969,17" value="${t.saldoIda ?? ''}">
+      ${st ? `<div class="mute small">Completado con el saldo calculado (${E(st.A.txt)} menos los gastos con la VISA). Si en la tarjeta ves otro número, poné el real.</div>` : ''}
       <div class="btns"><button class="btn pri big" data-act="saveTrip" data-id="${t.id || ''}">Guardar viaje</button></div>`, box => {
       box.querySelector('#tLoc').onchange = e => { const c = cl.find(x => x.localidad === e.target.value); if (c && !val('tCli')) box.querySelector('#tCli').value = String(c.clientes || '').split(',')[0].trim(); };
     });
   }
   async function saveTrip(id) {
     const t = (id && await DB.get('trips', id)) || { id: DB.id(), estado: 'abierto', created: Date.now() };
-    Object.assign(t, { motivo: val('tMot'), localidad: val('tLoc'), traslado: val('tTras'), cliente: val('tCli'), desde: val('tDes'), hasta: val('tHas') || val('tDes'), saldoIda: U.num(val('tSal')) });
+    const sal = U.num(val('tSal'));
+    if (sal !== t.saldoIda) t.saldoIdaTs = Date.now();
+    Object.assign(t, { motivo: val('tMot'), localidad: val('tLoc'), traslado: val('tTras'), cliente: val('tCli'), desde: val('tDes'), hasta: val('tHas') || val('tDes'), saldoIda: sal });
     if (!t.desde) return toast('Poné la fecha del viaje');
     if (t.hasta < t.desde) t.hasta = t.desde;
     await DB.put('trips', t); closeSheet();
@@ -430,7 +435,8 @@
     const svcs = (await DB.all('services')).filter(v => v.tripId === id);
     const visa = ex.filter(e => e.medio === 'visa').reduce((a, e) => a + (Number(e.monto) || 0), 0);
     const pers = ex.filter(e => e.medio !== 'visa').reduce((a, e) => a + (Number(e.monto) || 0), 0);
-    const esperado = t.saldoIda != null ? t.saldoIda - visa : null;
+    const ajenos = await visaAjenos(t), ajTot = ajenos.reduce((a, e) => a + (Number(e.monto) || 0), 0);
+    const esperado = t.saldoIda != null ? t.saldoIda - visa - ajTot : null;
     let h = `<button class="btn ghost" data-act="backTrips" style="width:auto;min-height:36px;padding:6px 12px">‹ Viajes</button>
       <h2>${E(tripName(t))}</h2><div class="mute">${U.ddmmyy(t.desde)}${t.hasta && t.hasta !== t.desde ? ' al ' + U.ddmmyy(t.hasta) : ''}${t.cliente ? ' · ' + E(t.cliente) : ''}${t.traslado ? ' · 🚘 ' + E(t.traslado) : ''} · <a href="#" data-act="editTrip" data-id="${id}">editar</a></div>`;
     if (t.importado) h += `<div class="banner ok" style="margin-top:10px">📥 Importado del resumen de viajes de BASE COMUN${t.fechaAprox ? ' (fecha aproximada)' : ''}. No se cargaron días, horas ni km.${t.historial ? `<div class="small">Casos del HISTORIAL: ${E(t.historial)}</div>` : ''}</div>`;
@@ -441,6 +447,7 @@
       <div><div class="mute small">Saldo esperado</div><b>${esperado != null ? U.money(esperado) : '—'}</b></div>
       <div><div class="mute small">Saldo al volver</div><b>${t.saldoVuelta != null ? U.money(t.saldoVuelta) : '—'}</b></div>
       <div><div class="mute small">Gastos personales</div><b>${U.money(pers)}</b></div></div>
+      ${ajenos.length ? `<div class="mute small" style="margin-top:6px">El saldo esperado también descuenta ${ajenos.length} gasto(s) con la VISA fuera de este viaje: ${U.money(ajTot)}.</div>` : ''}
       ${t.saldoVuelta != null && esperado != null && Math.abs(t.saldoVuelta - esperado) > 0.5 ? `<div class="banner bad" style="margin:10px 0 0">No coincide: falta cargar ${U.money(esperado - t.saldoVuelta)} en gastos VISA (o sobra).</div>` : ''}</div>
       <div class="btns"><button class="btn pri big" data-act="newExpense" data-trip="${id}">📸 Agregar gasto / ticket</button></div>`;
     h += `<h3>Gastos (${ex.length})</h3><div class="card">${ex.length ? `<ul class="list">${ex.map(e => {
@@ -496,10 +503,64 @@
     closeSheet(); toast('Gasto guardado ✓'); render();
     if (rendir) await rendirLocal([e.id], e.medio);
   }
+  // ---------- saldo corrido de la VISA de la empresa ----------
+  // Parte del último saldo conocido (saldo al salir o al volver de un viaje, o una corrección a mano)
+  // y le resta los gastos con la VISA que vinieron después, tengan viaje o no.
+  const FIN_DIA = 9e15;
+  const despues = (e, a) => e.fecha > a.fecha || (e.fecha === a.fecha && (e.created || 0) > a.ts);
+  async function visaEstado() {
+    const tr = (await DB.all('trips')).filter(t => !t.importado);
+    const ex = (await DB.all('expenses')).filter(e => e.medio === 'visa' && Number(e.monto));
+    const aj = ((await DB.get('settings', 'visaAjustes')) || {}).value || [];
+    const anc = [];
+    for (const t of tr) {
+      if (t.saldoIda != null && t.desde) anc.push({ tipo: 'ida', trip: t, fecha: t.desde, ts: t.saldoIdaTs || 0, saldo: t.saldoIda, txt: `saldo al salir a ${t.localidad || t.motivo || 'viaje'} (${U.ddmm(t.desde)})` });
+      if (t.saldoVuelta != null && t.estado === 'cerrado') anc.push({ tipo: 'vuelta', trip: t, fecha: t.hasta || t.desde, ts: t.saldoVueltaTs || FIN_DIA, saldo: t.saldoVuelta, txt: `saldo al volver de ${t.localidad || t.motivo || 'viaje'} (${U.ddmm(t.hasta || t.desde)})` });
+    }
+    for (const a of aj) anc.push({ tipo: 'ajuste', fecha: a.fecha, ts: a.ts, saldo: a.saldo, txt: `saldo corregido a mano (${U.ddmm(a.fecha)})${a.nota ? ' · ' + a.nota : ''}` });
+    if (!anc.length) return null;
+    anc.sort((a, b) => a.fecha.localeCompare(b.fecha) || a.ts - b.ts);
+    const A = anc[anc.length - 1];
+    const cuenta = e => A.tipo === 'ida' && e.tripId === A.trip.id ? true : A.tipo === 'vuelta' && e.tripId === A.trip.id ? false : despues(e, A);
+    const deb = ex.filter(cuenta).sort((a, b) => (a.fecha + String(a.created || 0).padStart(15, '0')).localeCompare(b.fecha + String(b.created || 0).padStart(15, '0')));
+    const gastado = deb.reduce((x, e) => x + Number(e.monto), 0);
+    return { A, deb, gastado, saldo: Math.round((A.saldo - gastado) * 100) / 100 };
+  }
+  // saldo justo antes de un grupo de gastos (para la rendición de gastos sin viaje con VISA)
+  async function visaAntesDe(list) {
+    const st = await visaEstado(); if (!st) return null;
+    const ids = new Set(list.map(e => e.id));
+    if (!list.every(e => st.deb.some(d => d.id === e.id))) return null; // el saldo de partida es posterior a estos gastos
+    const first = st.deb.findIndex(d => ids.has(d.id));
+    return Math.round((st.A.saldo - st.deb.slice(0, first).reduce((x, e) => x + Number(e.monto), 0)) * 100) / 100;
+  }
+  // gastos VISA de otros viajes o sin viaje hechos mientras este viaje estaba en curso
+  async function visaAjenos(t) {
+    if (t.saldoIda == null) return [];
+    const ida = { fecha: t.desde, ts: t.saldoIdaTs || 0 }, fin = t.hasta || t.desde, vts = t.saldoVueltaTs || FIN_DIA;
+    return (await DB.all('expenses')).filter(e => e.medio === 'visa' && e.tripId !== t.id && despues(e, ida) && (e.fecha < fin || (e.fecha === fin && (e.created || 0) < vts)));
+  }
+  async function visaCard() {
+    const st = await visaEstado();
+    if (!st) return `<div class="card"><b>💳 Saldo VISA</b><div class="mute small">Todavía no hay ningún saldo anotado. Anotalo al crear un viaje o tocá "Corregir saldo".</div>
+      <div class="btns"><button class="btn ghost" data-act="visaAjuste">✏️ Anotar saldo actual</button></div></div>`;
+    return `<div class="card"><div class="mute small">💳 Saldo VISA actual (calculado)</div><div style="font-size:26px;font-weight:700">${U.money(st.saldo)}</div>
+      <div class="mute small">${E(st.A.txt)}: ${U.money(st.A.saldo)}${st.deb.length ? ` − ${st.deb.length} gasto(s) con la VISA desde entonces: ${U.money(st.gastado)}` : ''}</div>
+      ${st.deb.length ? `<details><summary class="mute small">Ver gastos restados</summary><ul class="list">${st.deb.map(e => `<li data-act="editExpense" data-id="${e.id}"><div class="grow"><div class="t">${E((U.CONCEPTOS.find(x => x[0] === e.concepto) || [, 'Otros'])[1])}${e.nota ? ' · ' + E(e.nota) : ''}</div><div class="s">${U.ddmm(e.fecha)} · ${e.tripId ? 'en viaje' : 'sin viaje'}</div></div><span class="amount">${U.money(e.monto)}</span></li>`).join('')}</ul></details>` : ''}
+      <div class="btns"><button class="btn ghost" data-act="visaAjuste">✏️ Corregir saldo (recarga o diferencia)</button></div></div>`;
+  }
+  function visaAjusteForm() {
+    openSheet('Corregir saldo de la VISA', `
+      <div class="mute">Anotá el saldo real que ves ahora (por ejemplo después de una recarga). Desde acá la app sigue restando los gastos nuevos con la VISA.</div>
+      <label>Saldo real ($)</label><input inputmode="decimal" id="vaSal" placeholder="Ej: 333969,17">
+      <label>Fecha</label><input type="date" id="vaFec" value="${U.today()}">
+      <label>Nota (opcional)</label><input id="vaNota" placeholder="Ej: recarga de la empresa">
+      <div class="btns"><button class="btn pri big" data-act="visaAjusteSave">Guardar saldo</button></div>`);
+  }
   // ---------- rendición de gastos sin viaje ----------
-  function tripLocal(list) {
+  function tripLocal(list, saldoAntes) {
     const f = list.map(e => e.fecha).sort();
-    return { motivo: list.length === 1 && list[0].nota ? list[0].nota : 'Gastos sin viaje', localidad: S.cfg.sucursal || 'Bahia Blanca', desde: f[0] || U.today(), hasta: f[f.length - 1] || U.today(), presentacion: U.today(), saldoIda: null };
+    return { motivo: list.length === 1 && list[0].nota ? list[0].nota : 'Gastos sin viaje', localidad: S.cfg.sucursal || 'Bahia Blanca', desde: f[0] || U.today(), hasta: f[f.length - 1] || U.today(), presentacion: U.today(), saldoIda: saldoAntes ?? null };
   }
   async function rendirLocalForm() {
     const pend = (await DB.all('expenses')).filter(e => !e.tripId && !e.rendido).sort((a, b) => a.fecha.localeCompare(b.fecha));
@@ -516,7 +577,7 @@
     const list = [];
     for (const id of ids) { const e = await DB.get('expenses', id); if (e && e.medio === medio) list.push(e); }
     if (!list.length) return toast(`No hay gastos ${medio === 'visa' ? 'con la VISA' : 'personales'} tildados`);
-    const t = tripLocal(list);
+    const t = tripLocal(list, medio === 'visa' ? await visaAntesDe(list) : null);
     const r = await XL.buildRendicion({ trip: t, expenses: list, medio, cfg: S.cfg });
     if (ask(`Planilla lista (${list.length} gasto(s), ${U.money(r.total)}).\n\n¿Los marco como rendidos para que no salgan de nuevo a fin de mes?`)) {
       for (const e of list) { e.rendido = U.today(); await DB.put('expenses', e); }
@@ -529,9 +590,10 @@
     const t = await DB.get('trips', id);
     const ex = await DB.byIndex('expenses', 'tripId', id);
     const visa = ex.filter(e => e.medio === 'visa').reduce((a, e) => a + (Number(e.monto) || 0), 0);
+    const aj = (await visaAjenos(Object.assign({}, t, { hasta: U.today() > (t.hasta || '') ? U.today() : t.hasta }))).reduce((a, e) => a + (Number(e.monto) || 0), 0);
     openSheet('Terminar viaje', `
       <div class="banner warn">💳 Fijate el saldo de la VISA ahora y anotalo.</div>
-      ${t.saldoIda != null ? `<div class="mute">Saldo al ir ${U.money(t.saldoIda)} − gastos VISA ${U.money(visa)} = <b>${U.money(t.saldoIda - visa)}</b> esperado</div>` : ''}
+      ${t.saldoIda != null ? `<div class="mute">Saldo al ir ${U.money(t.saldoIda)} − gastos VISA ${U.money(visa)}${aj ? ` − otros gastos VISA ${U.money(aj)}` : ''} = <b>${U.money(t.saldoIda - visa - aj)}</b> esperado</div>` : ''}
       <label>Saldo VISA al volver ($)</label><input inputmode="decimal" id="fSal" value="${t.saldoVuelta ?? ''}">
       <label>Fecha de vuelta</label><input type="date" id="fHas" value="${E(t.hasta || U.today())}">
       <div class="btns"><button class="btn ok big" data-act="saveFinish" data-id="${id}">Terminar viaje</button></div>`);
@@ -1127,7 +1189,7 @@
       const lf = f.folder('Gastos sin viaje');
       for (const medio of ['visa', 'personal']) {
         const l = loc.filter(e => e.medio === medio); if (!l.length) continue;
-        const r = await XL.buildRendicion({ trip: tripLocal(l), expenses: l, medio, cfg: S.cfg }); lf.file(r.filename, r.buffer);
+        const r = await XL.buildRendicion({ trip: tripLocal(l, medio === 'visa' ? await visaAntesDe(l) : null), expenses: l, medio, cfg: S.cfg }); lf.file(r.filename, r.buffer);
       }
       for (const e of loc) for (const p of await photosOf(e.id)) { const d = await describePhoto(p); lf.folder('Tickets').file(d ? d.name : p.id + '.jpg', p.blob); }
     }
@@ -1169,7 +1231,7 @@
       <button class="btn" data-act="importViajes">🧳 Importar viajes de service (2025–2026)</button>` : ''}</div></div>`;
     h += `<h2>Copia de seguridad</h2><div class="card"><div class="mute small">Todo se guarda en este celu. Además de Drive, podés bajar una copia de tus datos (sin fotos) o restaurarla en otro celu.</div>
       <div class="btns two"><button class="btn" data-act="exportJson">⬇️ Exportar datos</button><button class="btn" data-act="importJson">⬆️ Restaurar</button></div></div>
-      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v15 · funciona sin internet</div>`;
+      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v16 · funciona sin internet</div>`;
     return h;
   }
   async function importViajes() {
@@ -1351,13 +1413,20 @@
     backTrips: () => { S.tripId = null; render(); },
     newExpense: el => { currentRefId = null; expenseForm(el.dataset.trip || ''); },
     rendirLocal: () => rendirLocalForm(),
+    visaAjuste: () => visaAjusteForm(),
+    visaAjusteSave: async () => {
+      const saldo = U.num(val('vaSal')); if (saldo == null) return toast('Poné el saldo');
+      const x = (await DB.get('settings', 'visaAjustes')) || { key: 'visaAjustes', value: [] };
+      x.value.push({ fecha: val('vaFec') || U.today(), ts: Date.now(), saldo, nota: val('vaNota') });
+      await DB.put('settings', x); closeSheet(); toast('Saldo guardado ✓'); render();
+    },
     rendirLocalGo: el => rendirLocal([...document.querySelectorAll('.rlChk')].filter(i => i.checked).map(i => i.dataset.id), el.dataset.m),
     editExpense: async el => { currentRefId = el.dataset.id; expenseForm(null, await DB.get('expenses', el.dataset.id)); },
     saveExpense: el => saveExpense(el.dataset.id, el.dataset.trip, !!el.dataset.rendir),
     delExpense: async el => { if (!ask('¿Borrar este gasto?')) return; await DB.del('expenses', el.dataset.id); for (const p of await photosOf(el.dataset.id)) if (!p.synced) await DB.del('photos', p.id); closeSheet(); render(); },
     finishTrip: el => finishTrip(el.dataset.id),
     saveFinish: async el => {
-      const t = await DB.get('trips', el.dataset.id); t.saldoVuelta = U.num(val('fSal')); t.hasta = val('fHas') || t.hasta; t.estado = 'cerrado'; t.presentacion = U.today();
+      const t = await DB.get('trips', el.dataset.id); t.saldoVuelta = U.num(val('fSal')); t.saldoVueltaTs = Date.now(); t.hasta = val('fHas') || t.hasta; t.estado = 'cerrado'; t.presentacion = U.today();
       if (t.saldoVuelta == null && !ask('No anotaste el saldo al volver. ¿Terminar igual?')) return;
       await DB.put('trips', t); closeSheet(); toast('Viaje terminado ✓ Ya podés bajar la rendición'); render();
     },
