@@ -229,7 +229,7 @@ const XL = (() => {
 
   // ---------- Rendición de gastos de un viaje ----------
   const MON = '_($* #,##0.00_);_($* (#,##0.00);_($* -??_);_(@_)';
-  async function buildRendicion({ trip, expenses, medio, cfg }) {
+  async function buildRendicion({ trip, expenses, medio, cfg, detalle }) {
     const list = expenses.filter(e => e.medio === medio);
     const wb = new (lib().Workbook)();
     await wb.xlsx.load(await env.loadTemplate('rendicion'));
@@ -293,7 +293,38 @@ const XL = (() => {
     const dias = [...new Set([trip.desde, trip.hasta].filter(Boolean))].map(s => U.parse(s).getDate());
     const mes = U.parse(trip.hasta || trip.desde).getMonth() + 1;
     const filename = U.safe(`${dias.join(' y ')}-${mes} ${apellido} - ${esVisa ? 'VISA MG PHARMA' : 'GASTO PERSONAL'} gastos ${trip.motivo || ''} ${(trip.localidad || '').toUpperCase()} PLANILLA DE RENDICION DE GASTOS`) + '.xlsx';
+    if (detalle && detalle.rows && detalle.rows.length) hojaDetalle(wb, detalle);
     return { buffer: await wb.xlsx.writeBuffer(), filename, total, extraCols };
+  }
+  // hoja aparte con el saldo de la VISA compra por compra (la planilla oficial no se toca)
+  function hojaDetalle(wb, d) {
+    const ws = wb.addWorksheet('Detalle saldo VISA');
+    ws.pageSetup = { orientation: 'landscape', paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0, margins: { left: 0.4, right: 0.4, top: 0.5, bottom: 0.5, header: 0.2, footer: 0.2 } };
+    ws.columns = [{ width: 11 }, { width: 18 }, { width: 30 }, { width: 22 }, { width: 15 }, { width: 14 }, { width: 15 }, { width: 22 }];
+    ws.getCell('A1').value = 'Detalle del saldo de la VISA de la empresa, compra por compra'; ws.getCell('A1').font = { bold: true, size: 13 };
+    ws.getCell('A2').value = `Saldo de partida: ${d.desde}`; ws.getCell('A2').font = { italic: true };
+    const head = ['Fecha', 'Concepto', 'Detalle', 'Viaje', 'Saldo antes', 'Gasto', 'Saldo después', 'Rendición'];
+    const hr = ws.getRow(4); head.forEach((h, i) => { const c = hr.getCell(i + 1); c.value = h; c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0B5CAB' } }; c.alignment = { horizontal: 'center' }; });
+    const r0 = ws.getRow(5); r0.getCell(1).value = d.fechaPartida ? U.parse(d.fechaPartida) : null; r0.getCell(1).numFmt = 'dd/mm/yy';
+    r0.getCell(2).value = 'Saldo de partida'; r0.getCell(7).value = d.saldoPartida; r0.getCell(7).numFmt = MON; r0.font = { italic: true };
+    let n = 6;
+    for (const x of d.rows) {
+      const r = ws.getRow(n);
+      r.getCell(1).value = U.parse(x.fecha); r.getCell(1).numFmt = 'dd/mm/yy';
+      r.getCell(2).value = x.concepto; r.getCell(3).value = x.nota || ''; r.getCell(4).value = x.viaje || 'Sin viaje';
+      r.getCell(5).value = { formula: `G${n - 1}`, result: x.antes }; r.getCell(6).value = x.monto;
+      r.getCell(7).value = { formula: `E${n}-F${n}`, result: x.despues };
+      [5, 6, 7].forEach(i => { r.getCell(i).numFmt = MON; });
+      r.getCell(8).value = x.estado;
+      if (x.enEsta) for (let i = 1; i <= 8; i++) r.getCell(i).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE3F2FD' } };
+      else if (/ya rendido/i.test(x.estado)) r.getCell(8).font = { color: { argb: 'FFB00020' } };
+      n++;
+    }
+    const f = ws.getRow(n + 1);
+    f.getCell(5).value = 'Saldo final'; f.getCell(5).font = { bold: true };
+    f.getCell(7).value = { formula: `G${n - 1}`, result: d.rows[d.rows.length - 1].despues }; f.getCell(7).numFmt = MON; f.getCell(7).font = { bold: true };
+    ws.getCell(`A${n + 3}`).value = 'En celeste: los gastos de esta rendición. "Ya rendido" = salió en una rendición anterior (no volver a rendirlo).';
+    ws.getCell(`A${n + 3}`).font = { italic: true, size: 9 };
   }
 
   // ---------- Resumen de órdenes de service ----------
