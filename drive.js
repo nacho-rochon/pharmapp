@@ -7,7 +7,7 @@ const Drive = (() => {
   const emit = () => listeners.forEach(f => f(state));
 
   function scriptCode(token, root) {
-    return `// Pharmapp – respaldo en Google Drive, envío por mail y registro de services y problemas en BASE COMUN (versión 6).
+    return `// Pharmapp – respaldo en Google Drive, envío por mail y registro de services y problemas en BASE COMUN (versión 7).
 // Pegá este código en script.google.com
 const TOKEN = '${token}';
 const ROOT = '${root || 'Pharmapp'}';
@@ -20,9 +20,10 @@ function doPost(e) {
   try {
     const req = JSON.parse(e.postData.contents);
     if (req.token !== TOKEN) return out({ ok: false, error: 'token' });
-    if (req.action === 'ping') return out({ ok: true, v: 6 });
+    if (req.action === 'ping') return out({ ok: true, v: 7 });
     if (req.action === 'ocr') return out({ ok: true, texto: ocrTexto(req.fileId ? DriveApp.getFileById(req.fileId).getBlob() : Utilities.newBlob(Utilities.base64Decode(req.data), req.mime || 'image/jpeg', 'remito.jpg')) });
     if (req.action === 'viajes') return out(Object.assign({ ok: true }, leerViajes(req.baseId)));
+    if (req.action === 'equipos') return out(Object.assign({ ok: true }, leerResumen(req.baseId, 'Equipos en clientes (para Pharmapp).json')));
     if (req.action === 'historial') return out({ ok: true, filas: leerHistorial(req.baseId) });
     if (req.action === 'indice') return out({ ok: true, equipos: leerIndice(req.baseId) });
     if (req.action === 'registro') return out(Object.assign({ ok: true }, registrarService(req.baseId, req.s)));
@@ -85,14 +86,15 @@ function ocrTexto(blob) {
   finally { DriveApp.getFileById(id).setTrashed(true); }
 }
 
-// ---------- viajes armados por Claude (BASE COMUN/RESUMENES/... (para Pharmapp).json) ----------
-function leerViajes(baseId) {
+// ---------- listas armadas por Claude (BASE COMUN/RESUMENES/... (para Pharmapp).json) ----------
+function leerResumen(baseId, nombre) {
   const res = hijo(carpetaBase(baseId), 'RESUMENES', false);
   if (!res) throw new Error('No encuentro la carpeta RESUMENES en BASE COMUN');
-  const it = res.getFilesByName('Viajes de service 2025-2026 (para Pharmapp).json');
-  if (!it.hasNext()) throw new Error('No encuentro el archivo de viajes en BASE COMUN/RESUMENES');
+  const it = res.getFilesByName(nombre);
+  if (!it.hasNext()) throw new Error('No encuentro "' + nombre + '" en BASE COMUN/RESUMENES');
   return JSON.parse(it.next().getBlob().getDataAsString('UTF-8'));
 }
+function leerViajes(baseId) { return leerResumen(baseId, 'Viajes de service 2025-2026 (para Pharmapp).json'); }
 
 // ---------- BASE COMUN (según "00 - GUIA DE LA BASE COMUN") ----------
 const HIST_COLS = ['ID', 'Fecha', 'Técnico', 'Sucursal', 'Cliente', 'Localidad', 'Proveedor', 'Modelo', 'N° de serie', 'Tipo de servicio',
@@ -273,11 +275,12 @@ function out(o) {
   }
 
   const configured = cfg => !!(cfg && cfg.driveUrl && cfg.driveToken);
-  const viejo = e => /accion/.test(e.message) ? new Error('Hay que actualizar el script de Drive (versión 6) en Más → Ver configuración.') : e;
+  const viejo = e => /accion/.test(e.message) ? new Error('Hay que actualizar el script de Drive (versión 7) en Más → Ver configuración.') : e;
   const baseId = cfg => { const m = String(cfg.baseComun || '').match(/[-\w]{25,}/); return m ? m[0] : ''; };
   async function indice(cfg) { try { return (await call(cfg, { action: 'indice', baseId: baseId(cfg) })).equipos || []; } catch (e) { throw viejo(e); } }
   async function historialRemoto(cfg) { try { return (await call(cfg, { action: 'historial', baseId: baseId(cfg) })).filas || []; } catch (e) { throw viejo(e); } }
   async function viajes(cfg) { try { return await call(cfg, { action: 'viajes', baseId: baseId(cfg) }); } catch (e) { throw viejo(e); } }
+  async function equipos(cfg) { try { return (await call(cfg, { action: 'equipos', baseId: baseId(cfg) })).equipos || []; } catch (e) { throw viejo(e); } }
   // lee el texto de una foto: si ya está en Drive se usa esa, si no se manda la imagen
   async function ocr(cfg, p) {
     try { return (await call(cfg, p.driveId ? { action: 'ocr', fileId: p.driveId } : { action: 'ocr', mime: p.blob.type || 'image/jpeg', data: await b64(p.blob) })).texto || ''; }
@@ -318,5 +321,5 @@ function out(o) {
     }
   }
 
-  return { scriptCode, upload, sendMail, call, sync, configured, indice, registro, viajes, ocr, historial: historialRemoto, onChange: f => { listeners.add(f); f(state); }, state: () => state };
+  return { scriptCode, upload, sendMail, call, sync, configured, indice, registro, viajes, equipos, ocr, historial: historialRemoto, onChange: f => { listeners.add(f); f(state); }, state: () => state };
 })();

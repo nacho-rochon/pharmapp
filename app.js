@@ -13,7 +13,7 @@
   ];
   const S = { tab: 'dia', day: U.today(), tripId: null, period: null, cfg: null, urls: [], fillMissing: true, installEvt: null,
     compDays: new Set(), indice: [], base: { pend: 0, busy: false, err: '', ok: null },
-    hist: [], histAt: 0, histErr: '', pFiltro: 'pend', pQuery: '' };
+    hist: [], histAt: 0, histErr: '', pFiltro: 'pend', pQuery: '', equipos: [] };
 
   // ---------- utilidades de interfaz ----------
   function toast(msg, ms = 2600) {
@@ -100,6 +100,19 @@
   async function daysMap() { const m = {}; for (const d of await DB.all('days')) m[d.date] = d; return m; }
   async function trips() { return (await DB.all('trips')).sort((a, b) => (b.desde || '').localeCompare(a.desde || '')); }
   const tripName = t => `${t.motivo || 'Viaje'} · ${t.localidad || ''}`.trim();
+  const tripCubre = (t, f) => !!f && t.desde <= f && (t.hasta || t.desde) >= f;
+  // viajes que tiene sentido elegir para una fecha: los que la incluyen y los abiertos (sin importados ni cerrados viejos)
+  const tripsPara = (tr, f, actual) => tr.filter(t => t.id === actual || tripCubre(t, f) || (t.estado !== 'cerrado' && !t.importado))
+    .sort((a, b) => (tripCubre(b, f) - tripCubre(a, f)) || (b.desde || '').localeCompare(a.desde || ''));
+  const tripDeFecha = (tr, f) => tr.find(t => tripCubre(t, f) && !t.importado && t.estado !== 'cerrado') || tr.find(t => tripCubre(t, f) && !t.importado) || null;
+  // crea un viaje rápido desde una orden o un día (sin salir del formulario)
+  async function quickTrip(d) {
+    const t = { id: DB.id(), estado: 'abierto', created: Date.now(), motivo: d.motivo || '', localidad: d.localidad || '', cliente: d.cliente || '', traslado: d.traslado || '',
+      desde: d.fecha, hasta: d.hasta || d.fecha, saldoIda: null };
+    await DB.put('trips', t);
+    return t;
+  }
+  const tripOpts = (list, f, sel) => `<option value="">— ninguno —</option>${list.map(t => `<option value="${t.id}" ${t.id === sel ? 'selected' : ''}>${tripCubre(t, f) ? '✓ ' : ''}${E(tripName(t))} ${U.ddmm(t.desde)}${t.hasta && t.hasta !== t.desde ? '–' + U.ddmm(t.hasta) : ''}</option>`).join('')}`;
 
   // Dónde va cada foto en Drive
   async function describePhoto(p) {
@@ -124,6 +137,11 @@
     }
     if (p.kind === 'ticket') {
       const x = await DB.get('expenses', p.refId); if (!x) return null;
+      if (!x.tripId) {
+        const P = U.periodRange(U.periodOf(x.fecha, S.cfg.cierre), S.cfg.cierre);
+        const conc = (U.CONCEPTOS.find(c => c[0] === x.concepto) || [, 'Otros'])[1];
+        return { folder: `${P.key} ${P.mesFin}/Gastos sin viaje`, name: U.safe(`${x.fecha} ${conc} ${x.monto} ${x.medio === 'visa' ? 'VISA' : 'personal'} ${p.id.slice(-4)}`) + '.jpg' };
+      }
       const t = await DB.get('trips', x.tripId); if (!t) return null;
       const P = U.periodRange(U.periodOf(t.desde, S.cfg.cierre), S.cfg.cierre);
       const conc = (U.CONCEPTOS.find(c => c[0] === x.concepto) || [, 'Otros'])[1];
@@ -145,13 +163,17 @@
   }
 
   // ---------- estado de Drive en la cabecera ----------
+  // cuenta fotos sin subir + registros esperando para BASE COMUN
   function paintPill(st) {
-    const p = $('#syncPill');
-    if (!navigator.onLine) p.textContent = `📴 Sin señal${st.pending ? ` · ${st.pending} foto(s) en cola` : ''}`;
-    else if (!Drive.configured(S.cfg)) p.textContent = st.pending ? `⚠️ ${st.pending} foto(s) sin respaldo` : 'Drive sin configurar';
-    else if (st.uploading) p.textContent = `⬆️ Subiendo${st.pending ? ` ${st.pending}` : ''}…`;
-    else if (st.lastError) p.textContent = '⚠️ Error de Drive';
-    else p.textContent = st.pending ? `⏳ ${st.pending} en cola` : '☁️ Drive al día';
+    st = st || Drive.state();
+    const p = $('#syncPill'), b = S.base.pend || 0, n = (st.pending || 0) + b;
+    const det = [st.pending ? `${st.pending} foto(s)` : '', b ? `${b} registro(s) BASE COMUN` : ''].filter(Boolean).join(' + ');
+    p.title = det;
+    if (!navigator.onLine) p.textContent = `📴 Sin señal${n ? ` · ${n} en cola` : ''}`;
+    else if (!Drive.configured(S.cfg)) p.textContent = n ? `⚠️ ${n} sin respaldo` : 'Drive sin configurar';
+    else if (st.uploading || baseBusy) p.textContent = `⬆️ Subiendo${n ? ` ${n}` : ''}…`;
+    else if (st.lastError || S.base.err) p.textContent = `⚠️ Error de Drive${n ? ` · ${n} en cola` : ''}`;
+    else p.textContent = n ? `⏳ ${n} en cola` : '☁️ Drive al día';
   }
 
   // =====================================================================
@@ -181,7 +203,9 @@
   async function viewDia() {
     const s = S.day, rec = await DB.get('days', s);
     const svcs = (await DB.all('services')).filter(v => v.fecha === s);
-    const openTrips = (await trips()).filter(t => t.estado !== 'cerrado');
+    const allTrips = await trips();
+    const openTrips = allTrips.filter(t => t.estado !== 'cerrado');
+    const diaTrip = rec && U.TIPOS[rec.tipo] && U.TIPOS[rec.tipo].viaje ? (rec.tripId || (tripDeFecha(allTrips, s) || {}).id || '') : '';
     const sinSaldo = openTrips.filter(t => t.saldoIda == null);
     const calc = U.calcDay(rec, s, S.cfg);
     const P = U.periodRange(U.periodOf(s, S.cfg.cierre), S.cfg.cierre);
@@ -220,7 +244,9 @@
         <div class="btns two"><button class="btn" data-act="editDay">✏️ Editar</button><button class="btn bad" data-act="delDay">Borrar</button></div></div>`;
     }
     h += `<h3>Services de este día</h3><div class="card">${svcs.length ? `<ul class="list">${svcs.map(v => `<li data-act="editService" data-id="${v.id}"><div class="grow"><div class="t">${E(v.cliente || 'Sin cliente')}</div><div class="s">${E([v.equipo, v.tipo].filter(Boolean).join(' · '))}</div></div>›</li>`).join('')}</ul>` : '<div class="mute">Ninguno todavía.</div>'}
-      <div class="btns"><button class="btn" data-act="newService" data-fecha="${s}">🛠️ Nueva orden de service</button></div></div>`;
+      <div class="btns"><button class="btn" data-act="newService" data-fecha="${s}" data-trip="${diaTrip}">🛠️ Nueva orden de service</button>
+      <button class="btn ghost" data-act="newExpense" data-trip="">💳 Gasto sin viaje</button></div>
+      ${diaTrip ? `<div class="mute small">La orden queda en el viaje "${E(tripName(allTrips.find(t => t.id === diaTrip) || {}))}" y sale en su rendición.</div>` : ''}</div>`;
     // período
     const pend = P.days.filter(d => d <= U.today() && !dm[d] && !U.isWeekend(d));
     h += `<h3>Período ${U.ddmm(P.start)} al ${U.ddmm(P.end)}</h3>`;
@@ -241,10 +267,12 @@
     const t = tipo || rec.tipo || 'normal';
     const cl = await clients();
     const opts = clientOptions(cl);
-    const openTrips = (await trips()).filter(x => x.estado !== 'cerrado' || (x.desde <= s && (x.hasta || x.desde) >= s));
+    const trAll = await trips();
+    const openTrips = tripsPara(trAll, s, rec.tripId);
     const r = Object.assign({ inicio: S.cfg.inicio, fin: S.cfg.fin }, rec);
     // si viene de otro tipo, sugerimos la localidad del día anterior (útil para "otra localidad" y "regreso")
     if (!rec.localidad) { const prev = await DB.get('days', U.addDays(s, -1)); if (prev && prev.localidad) { r.localidad = prev.localidad; r.km = prev.km; r.cliente = prev.cliente; r.tripId = prev.tripId; r.traslado = prev.traslado; } }
+    if (!r.tripId) { const tf = tripDeFecha(trAll, s); if (tf) r.tripId = tf.id; }
     currentRefId = 'day:' + s;
     const ph = await photosOf(currentRefId);
     pendingPhotos = [];
@@ -252,7 +280,9 @@
       <label>Tipo de día</label>
       <select id="dTipo">${Object.entries(U.TIPOS).map(([k, v]) => `<option value="${k}" ${k === t ? 'selected' : ''}>${v.label}</option>`).join('')}</select>
       <div id="dViaje">
-        ${openTrips.length ? `<label>Viaje (rendición de gastos)</label><select id="dTrip"><option value="">— ninguno —</option>${openTrips.map(x => `<option value="${x.id}" ${x.id === r.tripId ? 'selected' : ''}>${E(tripName(x))}</option>`).join('')}</select>` : ''}
+        <label>Viaje (para la rendición)</label><select id="dTrip">${tripOpts(openTrips, s, r.tripId)}</select>
+        <button class="btn ghost" data-act="dayNewTrip" style="margin-top:6px">➕ Crear viaje con estos datos</button>
+        <div class="mute small">Las órdenes de service y los gastos de este día van a ese viaje: no hace falta cargarlos de nuevo en la pestaña Viajes.</div>
         <label>Medio de traslado</label><select id="dTras"><option value="">— elegir —</option>${U.TRASLADO_VIAJE.map(x => `<option ${x === (r.traslado || (openTrips.find(y => y.id === r.tripId) || {}).traslado) ? 'selected' : ''}>${x}</option>`).join('')}</select>
         <label id="dLocLbl">Localidad</label><select id="dLoc"><option value="">— elegir —</option>${cl.map(c => `<option value="${E(c.localidad)}" data-km="${c.km ?? ''}" ${c.localidad === r.localidad ? 'selected' : ''}>${E(c.localidad)} (${c.km ?? '?'} km)</option>`).join('')}
           ${r.localidad && !cl.some(c => c.localidad === r.localidad) ? `<option selected>${E(r.localidad)}</option>` : ''}</select>
@@ -329,6 +359,8 @@
       if (!rec.localidad) return toast('Elegí la localidad');
     }
     await DB.put('days', rec);
+    // las órdenes de ese día que no tenían viaje quedan en el viaje del día (así no se cargan dos veces)
+    if (rec.tripId) for (const v of (await DB.all('services')).filter(x => x.fecha === S.day && !x.tripId)) { v.tripId = rec.tripId; await DB.put('services', v); }
     if (tipo === 'estudio') await storePhotos('estudio', 'day:' + S.day);
     const sinFoto = tipo === 'estudio' && !(await photosOf('day:' + S.day)).length;
     closeSheet(); toast(sinFoto ? '⚠️ Guardado. Falta la foto del comprobante' : 'Día guardado ✓', 3500); render();
@@ -343,7 +375,15 @@
     const ex = await DB.all('expenses');
     let h = `<h2>Viajes y gastos</h2>
       <div class="banner warn">💳 Antes de salir: <b>anotá el saldo de la VISA</b> al crear el viaje.</div>
-      <div class="btns"><button class="btn pri big" data-act="newTrip">➕ Nuevo viaje</button></div>`;
+      <div class="btns two"><button class="btn pri big" data-act="newTrip">➕ Nuevo viaje</button><button class="btn big" data-act="newExpense" data-trip="">💳 Gasto sin viaje</button></div>`;
+    const loc = ex.filter(e => !e.tripId).sort((a, b) => (b.fecha + b.created).localeCompare(a.fecha + a.created));
+    if (loc.length) {
+      const pend = loc.filter(e => !e.rendido), rend = loc.filter(e => e.rendido);
+      const li = e => `<li data-act="editExpense" data-id="${e.id}"><div class="grow"><div class="t">${E((U.CONCEPTOS.find(x => x[0] === e.concepto) || [, 'Otros'])[1])}${e.nota ? ' · ' + E(e.nota) : ''}</div><div class="s">${U.ddmm(e.fecha)} · ${e.medio === 'visa' ? 'VISA empresa' : 'Personal'}${e.rendido ? ' · ✅ rendido ' + U.ddmm(e.rendido) : ' · sin rendir'}</div></div><span class="amount">${U.money(e.monto)}</span></li>`;
+      h += `<h3>Gastos sin viaje</h3><div class="card">${pend.length ? `<ul class="list">${pend.map(li).join('')}</ul>
+        <div class="btns"><button class="btn pri" data-act="rendirLocal">📊 Rendir gastos sin viaje</button></div>` : '<div class="mute">Todos rendidos ✓</div>'}
+        ${rend.length ? `<details style="margin-top:8px"><summary class="mute small">Ya rendidos (${rend.length})</summary><ul class="list">${rend.slice(0, 30).map(li).join('')}</ul></details>` : ''}</div>`;
+    }
     if (!list.length) return h + '<div class="empty">Todavía no cargaste viajes.</div>';
     const row = t => {
       const tot = ex.filter(e => e.tripId === t.id).reduce((a, e) => a + (Number(e.monto) || 0), 0);
@@ -421,11 +461,13 @@
     return h;
   }
   async function expenseForm(tripId, e) {
-    const t = await DB.get('trips', tripId || e.tripId);
-    e = e || { tripId, fecha: U.today() >= t.desde && U.today() <= (t.hasta || t.desde) ? U.today() : t.desde, medio: 'visa', concepto: '' };
+    const tid = tripId || (e && e.tripId) || '';
+    const t = tid ? await DB.get('trips', tid) : null;
+    e = e || { tripId: tid || null, fecha: !t || (U.today() >= t.desde && U.today() <= (t.hasta || t.desde)) ? U.today() : t.desde, medio: 'visa', concepto: '' };
     const existing = e.id ? await photosOf(e.id) : [];
     pendingPhotos = [];
-    openSheet(e.id ? 'Editar gasto' : 'Nuevo gasto', `
+    openSheet(e.id ? 'Editar gasto' : (t ? 'Nuevo gasto' : 'Gasto sin viaje'), `
+      ${t ? '' : `<div class="banner ok">💳 Gasto sin viaje (ej: compra de un insumo en ${E(S.cfg.sucursal || 'Bahía Blanca')}). Lo podés rendir solo en el momento o junto con los demás a fin de mes.</div>`}
       <div class="btns two"><button class="btn pri" data-act="addPhoto" data-cam="1">📷 Sacar foto del ticket</button><button class="btn" data-act="addPhoto">🖼️ Galería</button></div>
       <div class="thumbs" id="thumbs">${thumbsHTML(existing, [])}</div>
       <label>Concepto</label><div class="chips" id="xConc">${U.CONCEPTOS.map(c => `<button class="chip ${c[0] === e.concepto ? 'on' : ''}" data-act="pickChip" data-v="${c[0]}">${c[1]}</button>`).join('')}</div>
@@ -433,21 +475,55 @@
       <label>Medio de pago</label><div class="seg" id="xMedio"><button data-act="pickSeg" data-v="visa" class="${e.medio === 'visa' ? 'on' : ''}">💳 VISA empresa</button><button data-act="pickSeg" data-v="personal" class="${e.medio !== 'visa' ? 'on' : ''}">👛 Personal</button></div>
       <label>Fecha</label><input type="date" id="xFecha" value="${E(e.fecha)}">
       <label>Nota (opcional)</label><input id="xNota" value="${E(e.nota || '')}" placeholder="Ej: YPF Azul">
-      <div class="btns"><button class="btn pri big" data-act="saveExpense" data-id="${e.id || ''}" data-trip="${t.id}">Guardar gasto</button>
+      ${!t && e.rendido ? `<label style="display:flex;gap:10px;align-items:center;color:var(--ink)"><input type="checkbox" id="xRend" style="width:22px;height:22px" checked> Ya rendido (${U.ddmm(e.rendido)})</label>` : ''}
+      <div class="btns"><button class="btn pri big" data-act="saveExpense" data-id="${e.id || ''}" data-trip="${t ? t.id : ''}">Guardar gasto</button>
+      ${!t ? `<button class="btn" data-act="saveExpense" data-id="${e.id || ''}" data-trip="" data-rendir="1">📊 Guardar y rendir este gasto ahora</button>` : ''}
       ${e.id ? `<button class="btn bad" data-act="delExpense" data-id="${e.id}">Borrar gasto</button>` : ''}</div>`);
     expenseForm.existing = existing;
   }
-  async function saveExpense(id, tripId) {
+  async function saveExpense(id, tripId, rendir) {
     const conc = document.querySelector('#xConc .chip.on');
     const medio = document.querySelector('#xMedio .on');
     const monto = U.num(val('xMonto'));
     if (!conc) return toast('Elegí el concepto');
     if (monto == null) return toast('Poné el monto');
-    const e = (id && await DB.get('expenses', id)) || { id: DB.id(), tripId, created: Date.now() };
+    const e = (id && await DB.get('expenses', id)) || { id: DB.id(), tripId: tripId || null, created: Date.now() };
     Object.assign(e, { concepto: conc.dataset.v, monto, medio: medio ? medio.dataset.v : 'visa', fecha: val('xFecha'), nota: val('xNota') });
+    if (!e.fecha) return toast('Poné la fecha');
+    const rb = document.getElementById('xRend'); if (rb && !rb.checked) delete e.rendido;
     await DB.put('expenses', e);
     await storePhotos('ticket', e.id);
     closeSheet(); toast('Gasto guardado ✓'); render();
+    if (rendir) await rendirLocal([e.id], e.medio);
+  }
+  // ---------- rendición de gastos sin viaje ----------
+  function tripLocal(list) {
+    const f = list.map(e => e.fecha).sort();
+    return { motivo: list.length === 1 && list[0].nota ? list[0].nota : 'Gastos sin viaje', localidad: S.cfg.sucursal || 'Bahia Blanca', desde: f[0] || U.today(), hasta: f[f.length - 1] || U.today(), presentacion: U.today(), saldoIda: null };
+  }
+  async function rendirLocalForm() {
+    const pend = (await DB.all('expenses')).filter(e => !e.tripId && !e.rendido).sort((a, b) => a.fecha.localeCompare(b.fecha));
+    if (!pend.length) return toast('No hay gastos sin viaje para rendir');
+    openSheet('Rendir gastos sin viaje', `
+      <div class="mute">Tildá los gastos a rendir. Sale una planilla de rendición por medio de pago (VISA empresa o gasto personal).</div>
+      <div class="card" style="margin-top:10px"><ul class="list">${pend.map(e => `<li><label style="display:flex;gap:10px;align-items:center;margin:0;color:var(--ink);font-size:15px;width:100%">
+        <input type="checkbox" class="rlChk" data-id="${e.id}" data-m="${e.medio}" style="width:22px;height:22px;flex:none" checked>
+        <span class="grow">${U.ddmm(e.fecha)} · ${E((U.CONCEPTOS.find(x => x[0] === e.concepto) || [, 'Otros'])[1])}${e.nota ? ' · ' + E(e.nota) : ''}<div class="mute small">${e.medio === 'visa' ? 'VISA empresa' : 'Personal'}</div></span>
+        <span class="amount">${U.money(e.monto)}</span></label></li>`).join('')}</ul></div>
+      <div class="btns two"><button class="btn pri" data-act="rendirLocalGo" data-m="visa">📊 Excel VISA</button><button class="btn pri" data-act="rendirLocalGo" data-m="personal">📊 Excel gasto personal</button></div>`);
+  }
+  async function rendirLocal(ids, medio) {
+    const list = [];
+    for (const id of ids) { const e = await DB.get('expenses', id); if (e && e.medio === medio) list.push(e); }
+    if (!list.length) return toast(`No hay gastos ${medio === 'visa' ? 'con la VISA' : 'personales'} tildados`);
+    const t = tripLocal(list);
+    const r = await XL.buildRendicion({ trip: t, expenses: list, medio, cfg: S.cfg });
+    if (ask(`Planilla lista (${list.length} gasto(s), ${U.money(r.total)}).\n\n¿Los marco como rendidos para que no salgan de nuevo a fin de mes?`)) {
+      for (const e of list) { e.rendido = U.today(); await DB.put('expenses', e); }
+      await render();
+    }
+    const P = U.periodRange(U.periodOf(t.hasta, S.cfg.cierre), S.cfg.cierre);
+    offerFile(xblob(r.buffer), r.filename, `${P.key} ${P.mesFin}/Gastos sin viaje`);
   }
   async function finishTrip(id) {
     const t = await DB.get('trips', id);
@@ -529,25 +605,98 @@
     const cand = S.indice.filter(e => nm(e.modelo) === mm || String(e.alias || '').split(',').map(nm).includes(mm));
     return cand.find(e => !marca || norm(e.proveedor) === norm(marca)) || (cand.length === 1 ? cand[0] : null);
   }
-  async function loadIndice() { const x = await DB.get('settings', 'indice'); S.indice = x ? x.value : []; }
+  async function loadIndice() {
+    const x = await DB.get('settings', 'indice'); S.indice = x ? x.value : [];
+    const y = await DB.get('settings', 'equipos'); S.equipos = y ? y.value : [];
+  }
   async function refreshIndice(force) {
     if (!Drive.configured(S.cfg) || !navigator.onLine) return;
-    if (!force && Date.now() - (S.cfg.lastIndice || 0) < 864e5) return;
+    if (!force && Date.now() - (S.cfg.lastIndice || 0) < 864e5 && (S.equipos.length || S.eqTried)) return;
+    S.eqTried = true;
     try {
       S.indice = await Drive.indice(S.cfg);
       await DB.put('settings', { key: 'indice', value: S.indice });
       S.cfg.lastIndice = Date.now(); await saveCfg();
-      if (force) toast(`Lista de equipos actualizada: ${S.indice.length} modelo(s) en el INDICE ✓`);
+      let eqMsg = '';
+      try { S.equipos = await Drive.equipos(S.cfg); await DB.put('settings', { key: 'equipos', value: S.equipos }); eqMsg = ` · ${S.equipos.length} equipo(s) en clientes`; }
+      catch (e) { eqMsg = ` · equipos en clientes: ${e.message}`; }
+      if (force) toast(`Lista de equipos actualizada: ${S.indice.length} modelo(s) en el INDICE${eqMsg}`, 5000);
     } catch (e) { if (force) toast('No se pudo leer el INDICE: ' + e.message, 6000); }
+  }
+
+  // ---------- equipos por cliente (app "Equipos en clientes" + lo ya cargado) ----------
+  const simp = x => norm(x).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  const STOP = new Set(['hosp', 'hospital', 'de', 'del', 'la', 'el', 'los', 'las', 'dr', 'dra', 'munic', 'municipal', 'municipalidad', 'lab', 'laboratorio', 'laboratorios',
+    'srl', 'sa', 'sociedad', 'soc', 'hecho', 'interz', 'interzonal', 'gral', 'general', 'agudos', 'servicios', 'fundacion', 'asoc', 'instituto', 'clinica', 'sanatorio', 'centro']);
+  const toks = x => simp(x).split(' ').filter(t => t.length >= 3 && !STOP.has(t));
+  function mismoCliente(a, b) {
+    const A = toks(a), B = toks(b), sa = simp(a), sb = simp(b);
+    if (!sa || !sb) return false;
+    if (sa === sb) return true;
+    return (A.length > 0 && A.every(t => sb.includes(t))) || (B.length > 0 && B.every(t => sa.includes(t)));
+  }
+  async function equiposLista() {
+    const out = [], seen = new Set();
+    const add = (e, src) => {
+      if (!e.modelo) return;
+      const k = e.serie ? 's:' + simp(e.serie).replace(/ /g, '') : 'm:' + simp(e.cliente) + '|' + simp(e.modelo);
+      if (seen.has(k)) return; seen.add(k);
+      out.push({ cliente: e.cliente || '', localidad: e.localidad || '', marca: e.proveedor || e.marca || '', modelo: e.modelo, serie: e.serie || '', estado: e.estado || '', src });
+    };
+    for (const e of S.equipos) add(e, 'app');
+    for (const v of await DB.all('services')) add(v, 'service');
+    for (const p of await DB.all('problemas')) add(p, 'problema');
+    for (const h of S.hist) add(h, 'hist');
+    return out;
+  }
+  async function equiposDe(cli, loc) {
+    const all = await equiposLista();
+    const porCli = cli ? all.filter(e => mismoCliente(cli, e.cliente)) : [];
+    if (porCli.length) return { list: porCli, how: 'cliente' };
+    const sl = simp(loc);
+    const porLoc = sl ? all.filter(e => e.localidad && (simp(e.localidad).includes(sl) || sl.includes(simp(e.localidad)))) : [];
+    return { list: porLoc, how: porLoc.length ? 'localidad' : '' };
+  }
+  // nombres de clientes de "Equipos en clientes" para sugerir al escribir
+  const clientesApp = () => [...new Set(S.equipos.map(e => e.cliente).filter(Boolean))];
+  // arma la lista "Equipo del cliente" y completa marca, modelo, serie y localidad al elegir uno
+  function wireEquipos(box, ids, onPick) {
+    const sel = box.querySelector('#' + ids.sel), hint = box.querySelector('#' + ids.hint);
+    let cur = [];
+    const lbl = e => `${e.modelo}${e.serie ? ' · NS ' + e.serie : ' · sin NS'}${e.cliente ? ' · ' + e.cliente.slice(0, 28) : ''}${/inactiv/i.test(e.estado) ? ' (inactivo)' : ''}`;
+    const fill = async () => {
+      const cli = val(ids.cli), loc = val(ids.loc);
+      const r = await equiposDe(cli, loc); cur = r.list;
+      const serie = simp(val(ids.serie)).replace(/ /g, '');
+      const pre = serie ? cur.findIndex(e => simp(e.serie).replace(/ /g, '') === serie) : -1;
+      sel.innerHTML = `<option value="">${cur.length ? `— elegir (${cur.length}) —` : (cli || loc ? '— no hay equipos cargados para este cliente —' : '— primero elegí el cliente —')}</option>` +
+        cur.map((e, i) => `<option value="${i}" ${i === pre ? 'selected' : ''}>${E(lbl(e))}</option>`).join('') + '<option value="otro">✏️ Otro equipo (no está en la lista)</option>';
+      hint.textContent = r.how === 'localidad' ? 'No encontré el cliente por nombre: muestro los equipos de la localidad.' : '';
+    };
+    sel.onchange = () => {
+      if (sel.value === 'otro') { hint.textContent = 'Completá modelo y N° de serie a mano.'; const m = box.querySelector('#' + ids.modelo); m.value = ''; box.querySelector('#' + ids.serie).value = ''; m.focus(); return; }
+      const e = cur[Number(sel.value)]; if (!e) return;
+      box.querySelector('#' + ids.marca).value = e.marca || '';
+      box.querySelector('#' + ids.modelo).value = e.modelo || '';
+      box.querySelector('#' + ids.serie).value = e.serie || '';
+      if (!val(ids.loc) && e.localidad) box.querySelector('#' + ids.loc).value = e.localidad;
+      if (!val(ids.cli) && e.cliente) box.querySelector('#' + ids.cli).value = e.cliente;
+      hint.textContent = e.serie ? '' : '⚠️ Este equipo no tiene N° de serie cargado: si lo ves en la placa, escribilo.';
+      if (onPick) onPick(e);
+    };
+    box.querySelector('#' + ids.cli).addEventListener('change', fill);
+    box.querySelector('#' + ids.loc).addEventListener('change', fill);
+    fill();
+    return fill;
   }
   let baseBusy = false;
   async function syncBase() {
     const pend = (await DB.all('services')).filter(v => v.basePend && !v.baseOff).map(v => Object.assign(v, { _store: 'services' }))
       .concat((await DB.all('problemas')).filter(v => v.basePend).map(v => Object.assign(v, { _store: 'problemas' })))
       .sort((a, b) => a.fecha.localeCompare(b.fecha));
-    S.base.pend = pend.length;
+    S.base.pend = pend.length; paintPill();
     if (baseBusy || !pend.length || !Drive.configured(S.cfg) || !navigator.onLine) return;
-    baseBusy = true; S.base.err = '';
+    baseBusy = true; S.base.err = ''; paintPill();
     try {
       for (const v of pend) {
         const of = oficial(v.marca, v.modelo); // nombre oficial del INDICE (ej. "Cm260" → "CM 260")
@@ -560,14 +709,14 @@
         if (baseSig(cur) === v.baseSigPend) cur.basePend = false; // si la editaste mientras subía, queda para la próxima
         Object.assign(cur, { baseSig: v.baseSigPend, baseAt: Date.now(), baseFila: r.fila, baseNota: r.nota || cur.baseNota || '' });
         delete cur._store; await DB.put(v._store, cur);
-        S.base.pend = Math.max(0, S.base.pend - 1);
+        S.base.pend = Math.max(0, S.base.pend - 1); paintPill();
         if (r.indice) S.cfg.lastIndice = 0; // se agregó un equipo al INDICE: refrescar la lista
         if (r.notaError) S.base.err = 'Se guardó en el HISTORIAL pero no la nota del equipo: ' + r.notaError;
       }
       S.base.ok = new Date();
       if (pend.length) S.histAt = 0; // hubo cambios: refrescar la lista de Problemas
     } catch (e) { S.base.err = e.message || String(e); }
-    finally { baseBusy = false; }
+    finally { baseBusy = false; paintPill(); }
   }
 
   async function serviceForm(v, preset = {}) {
@@ -577,6 +726,7 @@
     const uniq = k => [...new Set(all.map(x => x[k]).filter(Boolean))];
     const tr = await trips();
     v = v || Object.assign({ fecha: U.today(), tipo: '', estado: 'Resuelto' }, preset);
+    if (!v.id && !v.tripId) { const tf = tripDeFecha(tr, v.fecha); if (tf) v.tripId = tf.id; }
     if (!v.id && v.tripId) { const t = tr.find(x => x.id === v.tripId); if (t) { v.cliente = v.cliente || t.cliente || ''; v.localidad = v.localidad || t.localidad || ''; } }
     const existing = v.id ? await photosOf(v.id) : [];
     const remitos = v.id ? await photosOf('rem:' + v.id) : [];
@@ -587,10 +737,14 @@
     pendingPhotos = []; pendingRemitos = [];
     openSheet(v.id ? 'Orden de service' : 'Nueva orden de service', `
       <div class="grid2"><div><label>Fecha</label><input type="date" id="sFecha" value="${E(v.fecha)}"></div>
-      <div><label>Viaje</label><select id="sTrip"><option value="">— ninguno —</option>${tr.slice(0, 30).map(t => `<option value="${t.id}" ${t.id === v.tripId ? 'selected' : ''}>${E(tripName(t))} ${U.ddmm(t.desde)}</option>`).join('')}</select></div></div>
+      <div><label>Viaje (para la rendición)</label><select id="sTrip">${tripOpts(tripsPara(tr, v.fecha, v.tripId), v.fecha, v.tripId)}</select></div></div>
+      <div class="mute small" id="sTripHint"></div>
+      <button class="btn ghost" data-act="svcNewTrip" id="sNewTrip" style="margin-top:6px">➕ Crear viaje para esta fecha</button>
+      ${v.id ? '' : `<div class="card" id="sCheck" style="margin-top:12px"><b>🧰 Antes de ir</b><div id="sCheckList"></div></div>`}
       <label>Medio de traslado</label><div class="seg" id="sTras">${U.TRASLADO_SERVICE.map(x => `<button data-act="pickTras" data-v="${x}" class="${x === v.traslado ? 'on' : ''}">${x}</button>`).join('')}</div>
-      <label>Cliente</label><input id="sCli" list="slCli" value="${E(v.cliente || '')}"><datalist id="slCli">${opts.map(o => `<option value="${E(o.nombre)}">${E(o.localidad)}</option>`).join('')}</datalist>
+      <label>Cliente</label><input id="sCli" list="slCli" value="${E(v.cliente || '')}"><datalist id="slCli">${opts.map(o => `<option value="${E(o.nombre)}">${E(o.localidad)}</option>`).join('')}${clientesApp().filter(n => !opts.some(o => o.nombre === n)).map(n => `<option value="${E(n)}">`).join('')}</datalist>
       <label>Localidad</label><input id="sLoc" list="slLoc" value="${E(v.localidad || '')}"><datalist id="slLoc">${cl.map(c => `<option value="${E(c.localidad)}">`).join('')}</datalist>
+      <label>Equipo del cliente</label><select id="sEqSel"></select><div class="mute small" id="sEqHint"></div>
       <div class="grid2"><div><label>Equipo</label><input id="sEq" list="slEq" value="${E(v.equipo || '')}" placeholder="AU700"></div>
       <div><label>Marca / proveedor</label><input id="sMarca" list="slMarca" value="${E(v.marca || '')}"></div>
       <div><label>Modelo</label><input id="sModelo" list="slModelo" value="${E(v.modelo || '')}"></div>
@@ -613,6 +767,7 @@
       <div id="sTVBox"><label>Tiempo viaje</label><input id="sTV" value="${E(v.tiempoViaje || '')}" placeholder="4 hs"></div></div>
       <label style="display:flex;gap:10px;align-items:center;color:var(--ink);margin-top:14px"><input type="checkbox" id="sBase" style="width:22px;height:22px;flex:none" ${baseOn ? 'checked' : ''}> Guardar en BASE COMUN (historial de services y notas del equipo)</label>
       ${v.baseAt ? `<div class="mute small">📚 Guardado en BASE COMUN el ${new Date(v.baseAt).toLocaleString('es-AR')}${v.basePend ? ' · ⏳ hay cambios para mandar' : ''}${v.baseNota ? ` · <a href="${E(v.baseNota)}" target="_blank" rel="noopener">ver nota</a>` : ''}</div>` : (v.basePend ? '<div class="mute small">⏳ Se manda a BASE COMUN cuando haya internet.</div>' : '')}
+      ${v.id ? `<div class="btns"><button class="btn" data-act="avisoYaz" data-id="${v.id}">📲 Avisar a Yazmin que terminé${v.avisoYaz ? ' (avisado ' + U.ddmm(v.avisoYaz) + ')' : ''}</button></div>` : ''}
       <label>Foto de la hoja firmada</label>
       <div class="btns two"><button class="btn pri" data-act="addPhoto" data-cam="1">📷 Sacar foto</button><button class="btn" data-act="addPhoto">🖼️ Galería</button></div>
       <div class="thumbs" id="thumbs">${thumbsHTML(existing, [])}</div>
@@ -637,8 +792,37 @@
         if (prev) for (const [id, k] of [['sEq', 'equipo'], ['sMarca', 'marca'], ['sModelo', 'modelo'], ['sCli', 'cliente'], ['sLoc', 'localidad']]) { const el = box.querySelector('#' + id); if (!el.value) el.value = prev[k] || ''; }
         idx();
       };
-      box.querySelector('#sCli').onchange = e => { const o = opts.find(x => x.nombre === e.target.value); if (o && !val('sLoc')) box.querySelector('#sLoc').value = o.localidad; };
-      box.querySelector('#sTrip').onchange = e => { const t = tr.find(x => x.id === e.target.value); if (t) { if (!val('sCli')) box.querySelector('#sCli').value = t.cliente || ''; if (!val('sLoc')) box.querySelector('#sLoc').value = t.localidad || ''; } };
+      box.querySelector('#sCli').addEventListener('change', e => { const o = opts.find(x => x.nombre === e.target.value); if (o && !val('sLoc')) box.querySelector('#sLoc').value = o.localidad; }, true);
+      const refill = wireEquipos(box, { sel: 'sEqSel', hint: 'sEqHint', cli: 'sCli', loc: 'sLoc', marca: 'sMarca', modelo: 'sModelo', serie: 'sSerie' },
+        e => { if (!val('sEq')) box.querySelector('#sEq').value = e.modelo; idx(); check(); });
+      box.querySelector('#sTrip').onchange = e => { const t = tr.find(x => x.id === e.target.value); if (t) { if (!val('sCli')) box.querySelector('#sCli').value = t.cliente || ''; if (!val('sLoc')) box.querySelector('#sLoc').value = t.localidad || ''; refill(); } tripHint(); };
+      // viaje según la fecha
+      const tripHint = () => {
+        const f = val('sFecha'), t = tr.find(x => x.id === val('sTrip'));
+        box.querySelector('#sTripHint').textContent = t ? (tripCubre(t, f) ? '' : '⚠️ Ese viaje no incluye la fecha de la orden.') : (tripDeFecha(tr, f) ? '' : 'No hay viaje para esta fecha. Si viajaste, crealo acá abajo.');
+        box.querySelector('#sNewTrip').style.display = t ? 'none' : '';
+      };
+      box.querySelector('#sFecha').onchange = () => {
+        const f = val('sFecha'), sel = box.querySelector('#sTrip'), keep = val('sTrip'), t = tr.find(x => x.id === keep);
+        const nuevo = t && tripCubre(t, f) ? keep : ((tripDeFecha(tr, f) || {}).id || (v.id ? keep : ''));
+        sel.innerHTML = tripOpts(tripsPara(tr, f, nuevo), f, nuevo); tripHint();
+      };
+      tripHint();
+      // recordatorios para tildar antes de ir (según tipo de service y marca)
+      const prev = v.check || {};
+      const check = () => {
+        const L = box.querySelector('#sCheckList'); if (!L) return;
+        const was = {}; L.querySelectorAll('input').forEach(i => { was[i.dataset.k] = i.checked; });
+        const pv = /preventivo/i.test(val('sTipo')), wi = /wiener/i.test(val('sMarca'));
+        const items = [['rep', 'Llevar repuestos'], ['plan', 'Llevar planilla de orden de service']]
+          .concat(pv ? [['cub', 'Cubetas (consumible) si corresponde'], ['limp', 'Elementos de limpieza']] : [])
+          .concat(wi ? [['wmp', `Imprimir planillas Wiener: MP${val('sModelo') ? ' del ' + val('sModelo') : ' del modelo'} y RDS-OC`]] : [])
+          .concat([['yaz', 'Al terminar: avisar a Yazmin']]);
+        L.innerHTML = items.map(([k, t]) => `<label style="display:flex;gap:10px;align-items:center;margin:6px 0 0;color:var(--ink);font-size:15px"><input type="checkbox" data-k="${k}" style="width:22px;height:22px;flex:none" ${(was[k] ?? prev[k]) ? 'checked' : ''}> ${E(t)}</label>`).join('');
+      };
+      serviceForm.check = check;
+      box.querySelector('#sTipo').addEventListener('change', check); box.querySelector('#sMarca').addEventListener('change', check); box.querySelector('#sModelo').addEventListener('change', check);
+      check();
     });
     serviceForm.existing = existing;
   }
@@ -661,10 +845,25 @@
     const listo = quiere && v.problema && conSol;
     if (listo && baseSig(v) !== v.baseSig) { v.basePend = true; v.baseSigPend = baseSig(v); }
     if (!listo) v.basePend = false;
+    const ck = document.querySelectorAll('#sCheckList input');
+    if (ck.length) { v.check = {}; ck.forEach(i => { v.check[i.dataset.k] = i.checked; }); }
     const hadPhotos = (serviceForm.existing || []).length + pendingPhotos.length > 0;
     await DB.put('services', v);
     await storePhotos('service', v.id);
     closeSheet(); toast(hadPhotos ? 'Orden guardada ✓' : '⚠️ Guardada sin foto de la hoja firmada', 3500); render();
+    // terminó un mantenimiento: ofrecer el aviso a Yazmin
+    if (/mantenimiento/i.test(v.tipo) && estado === 'Resuelto' && v.tareas && !v.avisoYaz) avisoYazSheet(v);
+  }
+  function yazTexto(v) {
+    return `Hola Yazmin, terminé el ${String(v.tipo || 'mantenimiento').toLowerCase()} del ${[v.modelo || v.equipo, v.serie ? 'NS ' + v.serie : ''].filter(Boolean).join(' ')} en ${v.cliente || 'el cliente'}${v.localidad ? ' (' + v.localidad + ')' : ''} el ${U.ddmmyy(v.fecha)}.${S.cfg.empleado ? '\n' + S.cfg.empleado : ''}`;
+  }
+  function avisoYazSheet(v) {
+    openSheet('Avisar a Yazmin', `
+      <div class="mute">Terminaste el ${E(String(v.tipo || 'mantenimiento').toLowerCase())}. ¿Le avisás a Yazmin?</div>
+      <div class="card" style="white-space:pre-wrap;margin-top:10px">${E(yazTexto(v))}</div>
+      <div class="btns"><button class="btn pri big" data-act="avisoYazGo" data-id="${v.id}">📲 Mandar por WhatsApp</button>
+      <button class="btn ghost" data-act="closeSheet">Ahora no</button></div>
+      ${S.cfg.yazTel ? '' : '<div class="mute small">Tip: cargá el WhatsApp de Yazmin en Más → Ajustes y el mensaje le llega directo.</div>'}`);
   }
   async function addServicesToZip(folder, svcs, title, rems) {
     const names = {};
@@ -690,7 +889,10 @@
       S.hist = await Drive.historial(S.cfg); S.histAt = Date.now(); S.histErr = '';
       await DB.put('settings', { key: 'historial', value: S.hist });
       return true;
-    } catch (e) { S.histErr = e.message; S.histAt = Date.now(); return true; }
+    } catch (e) {
+      S.histErr = /fetch|network|json|load failed|internet/i.test(e.message) ? 'No se pudo actualizar la lista (sin conexión con Drive). Tus cambios están guardados en el celular y se mandan solos cuando vuelva la conexión.' : 'No se pudo actualizar la lista de BASE COMUN: ' + e.message + '. Tus cambios están guardados en el celular.';
+      S.histAt = Date.now(); return true;
+    }
   }
   async function problemItems() {
     const out = new Map();
@@ -730,8 +932,9 @@
     openSheet(p.id ? 'Problema' : 'Nuevo problema', `
       ${src === 'hist' ? '<div class="banner ok">📚 Está en BASE COMUN. Si lo editás, se actualiza la fila del historial y en NOTAS queda una entrada nueva de "actualización".</div>' : ''}
       <label>Fecha</label><input type="date" id="pFecha" value="${E(p.fecha || U.today())}">
-      <label>Cliente</label><input id="pCli" list="plCli" value="${E(p.cliente || '')}"><datalist id="plCli">${opts.map(o => `<option value="${E(o.nombre)}">${E(o.localidad)}</option>`).join('')}</datalist>
-      <label>Localidad</label><input id="pLoc" value="${E(p.localidad || '')}">
+      <label>Cliente</label><input id="pCli" list="plCli" value="${E(p.cliente || '')}"><datalist id="plCli">${opts.map(o => `<option value="${E(o.nombre)}">${E(o.localidad)}</option>`).join('')}${clientesApp().filter(n => !opts.some(o => o.nombre === n)).map(n => `<option value="${E(n)}">`).join('')}</datalist>
+      <label>Localidad</label><input id="pLoc" list="plLoc" value="${E(p.localidad || '')}"><datalist id="plLoc">${cl.map(c => `<option value="${E(c.localidad)}">`).join('')}</datalist>
+      <label>Equipo del cliente</label><select id="pEqSel"></select><div class="mute small" id="pEqHint"></div>
       <div class="grid2"><div><label>Marca / proveedor</label><input id="pMarca" list="plMarca" value="${E(p.marca || p.proveedor || '')}"></div>
       <div><label>Modelo</label><input id="pModelo" list="plModelo" value="${E(p.modelo || '')}"></div></div>
       <datalist id="plMarca">${provs.map(x => `<option value="${E(x)}">`).join('')}</datalist><datalist id="plModelo">${mods.map(x => `<option value="${E(x)}">`).join('')}</datalist>
@@ -745,7 +948,10 @@
       <label>Etiquetas</label><input id="pEtq" value="${E(p.etiquetas || '')}" placeholder="#E14 #fluidica">
       ${p.nota || p.baseNota ? `<div class="mute small" style="margin-top:8px">📚 <a href="${E(p.nota || p.baseNota)}" target="_blank" rel="noopener">Ver notas del equipo</a></div>` : ''}
       <div class="btns"><button class="btn pri big" data-act="saveProblema" data-id="${E(p.id || '')}" data-src="${src || ''}">${p.id ? 'Guardar cambios' : 'Guardar problema'}</button>
-      ${src === 'problema' ? `<button class="btn bad" data-act="delProblema" data-id="${E(p.id)}">Borrar del celu</button>` : ''}</div>`);
+      ${src === 'problema' ? `<button class="btn bad" data-act="delProblema" data-id="${E(p.id)}">Borrar del celu</button>` : ''}</div>`, box => {
+      box.querySelector('#pCli').addEventListener('change', e => { const o = opts.find(x => x.nombre === e.target.value); if (o && !val('pLoc')) box.querySelector('#pLoc').value = o.localidad; }, true);
+      wireEquipos(box, { sel: 'pEqSel', hint: 'pEqHint', cli: 'pCli', loc: 'pLoc', marca: 'pMarca', modelo: 'pModelo', serie: 'pSerie' });
+    });
   }
   async function saveProblema(id, src) {
     const est = document.querySelector('#pEst .on');
@@ -871,6 +1077,8 @@
       <div class="kpis"><div class="kpi"><b>${trab}</b><span>días trabajados</span></div><div class="kpi"><b>${U.fmtHs(extra)}</b><span>hs extra</span></div><div class="kpi"><b>${trs.length}</b><span>viajes</span></div>
       <div class="kpi"><b>${svcs.length}</b><span>services</span></div><div class="kpi"><b>${km}</b><span>km recorridos</span></div><div class="kpi"><b>${pendFotos}</b><span>fotos sin subir</span></div></div>`;
     if (sinFoto) h += `<div class="banner warn">${sinFoto} orden(es) de service sin foto de la hoja firmada.</div>`;
+    const locPend = (await DB.all('expenses')).filter(e => !e.tripId && !e.rendido && e.fecha >= P.start && e.fecha <= P.end);
+    if (locPend.length) h += `<div class="banner warn">💳 ${locPend.length} gasto(s) sin viaje sin rendir (${U.money(locPend.reduce((a, e) => a + (Number(e.monto) || 0), 0))}). Salen en la carpeta de cierre del mes. <a href="#" data-act="rendirLocal">Rendir ahora</a></div>`;
     const rems = await remitosDe(P);
     if (rems.length) {
       const leidos = rems.filter(x => x.p.remito).length, rev = rems.filter(x => x.p.remito && x.p.remito.revisado).length;
@@ -914,6 +1122,15 @@
       }
       for (const e of ex) for (const p of await photosOf(e.id)) { const d = await describePhoto(p); tf.folder('Tickets').file(d ? d.name : p.id + '.jpg', p.blob); }
     }
+    const loc = (await DB.all('expenses')).filter(e => !e.tripId && !e.rendido && e.fecha >= P.start && e.fecha <= P.end);
+    if (loc.length) {
+      const lf = f.folder('Gastos sin viaje');
+      for (const medio of ['visa', 'personal']) {
+        const l = loc.filter(e => e.medio === medio); if (!l.length) continue;
+        const r = await XL.buildRendicion({ trip: tripLocal(l), expenses: l, medio, cfg: S.cfg }); lf.file(r.filename, r.buffer);
+      }
+      for (const e of loc) for (const p of await photosOf(e.id)) { const d = await describePhoto(p); lf.folder('Tickets').file(d ? d.name : p.id + '.jpg', p.blob); }
+    }
     return { blob: await zip.generateAsync({ type: 'blob' }), filename: base + '.zip', P, horas: h };
   }
 
@@ -932,6 +1149,7 @@
       <div><label>Jornada desde</label><input type="time" id="cIni" value="${E(c.inicio)}"></div><div><label>Jornada hasta</label><input type="time" id="cFin" value="${E(c.fin)}"></div>
       <div><label>Día de cierre del período</label><input inputmode="numeric" id="cCie" value="${E(c.cierre)}"></div><div><label>Sigla sucursal (archivo)</label><input id="cSig" value="${E(c.sucursalCorta)}"></div></div>
       <label>Mail para enviar los archivos</label><input type="email" id="cMail" value="${E(c.mailTo || '')}" placeholder="servicebb@pharmacorp.com.ar">
+      <label>WhatsApp de Yazmin (para avisar los mantenimientos)</label><input type="tel" id="cYaz" value="${E(c.yazTel || '')}" placeholder="Ej: 549291…">
       <label style="display:flex;gap:10px;align-items:center;color:var(--ink)"><input type="checkbox" id="cPre" style="width:22px;height:22px" ${c.prefijoExtra ? 'checked' : ''}> Anteponer "X hs extra:" en observaciones</label>
       <div class="btns"><button class="btn pri" data-act="saveCfg">Guardar ajustes</button><button class="btn" data-act="checkFeriados">📅 Buscar feriados nacionales ahora</button></div></div>`;
     h += `<h2>Respaldo en Google Drive</h2><div class="card">
@@ -939,7 +1157,7 @@
         <div class="btns two"><button class="btn pri" data-act="syncNow">Subir ahora</button><button class="btn" data-act="testDrive">Probar conexión</button></div>`
         : `<div class="mute">Las fotos se guardan en el celu y, cuando hay internet, se suben solas a una carpeta "Pharmapp" de tu Drive, ordenadas por mes. Se configura una sola vez.</div>`}
       <div class="btns"><button class="btn" data-act="driveSetup">${Drive.configured(c) ? 'Ver configuración' : '⚙️ Configurar Drive'}</button></div></div>`;
-    const bp = (await DB.all('services')).filter(v => v.basePend && !v.baseOff).length;
+    const bp = (await DB.all('services')).filter(v => v.basePend && !v.baseOff).length + (await DB.all('problemas')).filter(v => v.basePend).length;
     h += `<h2>BASE COMUN (historial de services)</h2><div class="card">
       <div class="mute small">Cada orden con síntoma y solución se guarda en la planilla <b>HISTORIAL DE SERVICES</b> y en las notas del equipo (<b>NOTAS/Proveedor/Notas - Modelo</b>) de la carpeta BASE COMUN de Drive, para que la lean CHATBOTCORP y SERVICEBOT.</div>
       ${!Drive.configured(c) ? '<div class="banner warn" style="margin-top:8px">Primero conectá Google Drive (abajo).</div>'
@@ -951,7 +1169,7 @@
       <button class="btn" data-act="importViajes">🧳 Importar viajes de service (2025–2026)</button>` : ''}</div></div>`;
     h += `<h2>Copia de seguridad</h2><div class="card"><div class="mute small">Todo se guarda en este celu. Además de Drive, podés bajar una copia de tus datos (sin fotos) o restaurarla en otro celu.</div>
       <div class="btns two"><button class="btn" data-act="exportJson">⬇️ Exportar datos</button><button class="btn" data-act="importJson">⬆️ Restaurar</button></div></div>
-      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v14 · funciona sin internet</div>`;
+      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v15 · funciona sin internet</div>`;
     return h;
   }
   async function importViajes() {
@@ -984,7 +1202,7 @@
     if (!S.cfg.driveToken) { S.cfg.driveToken = Array.from(crypto.getRandomValues(new Uint8Array(12))).map(b => b.toString(16).padStart(2, '0')).join(''); saveCfg(); }
     const code = Drive.scriptCode(S.cfg.driveToken, S.cfg.driveRoot);
     openSheet('Configurar Google Drive', `
-      ${Drive.configured(S.cfg) ? `<div class="banner ok"><b>¿Ya lo tenías configurado?</b> Para leer los remitos e importar los viajes hay que actualizar el script (versión 6) una vez:
+      ${Drive.configured(S.cfg) ? `<div class="banner ok"><b>¿Ya lo tenías configurado?</b> Para leer los remitos, importar los viajes y ver los equipos de cada cliente hay que actualizar el script (versión 7) una vez:
         <ol style="padding-left:20px;margin:6px 0">
           <li>Entrá a <b>script.google.com</b> y abrí tu proyecto de Pharmapp.</li>
           <li>Borrá todo el código, pegá el de abajo (botón Copiar) y guardá 💾.</li>
@@ -992,7 +1210,7 @@
           <li>Dar el permiso de mail: arriba, al lado de ▶ Ejecutar, elegí la función <b>probarMail</b> y tocá <b>▶ Ejecutar</b> → <b>Revisar permisos</b> → tu cuenta → (si dice "Google no verificó esta app": Configuración avanzada → Ir a …) → <b>Permitir</b>. Te llega un mail de prueba a tu casilla.</li>
           <li>Dar el permiso de BASE COMUN: elegí la función <b>probarBase</b> y tocá <b>▶ Ejecutar</b> → aceptá los permisos igual que antes. Crea la planilla HISTORIAL DE SERVICES si no existe.</li>
           <li>Dar el permiso para leer remitos: elegí la función <b>probarOcr</b> y tocá <b>▶ Ejecutar</b> → aceptá los permisos. En el registro tiene que decir "Lectura de remitos OK".</li></ol>
-        Si ya habías hecho los pasos 4 y 5 antes, alcanza con los pasos 1, 2, 3 y 6.
+        Si ya tenías la versión 6, alcanza con los pasos 1, 2 y 3. Después, en Más → BASE COMUN tocá "Actualizar lista de equipos".
         La URL no cambia, no hay que tocar nada más acá.</div>` : ''}
       <div class="mute">Se hace una sola vez, mejor desde la compu:</div>
       <ol style="padding-left:20px;margin:8px 0">
@@ -1084,7 +1302,7 @@
     const fm = $('#fillMissing'); if (fm) fm.onchange = () => { S.fillMissing = fm.checked; render(); };
     const ps = $('#pSearch'); if (ps) ps.oninput = () => { S.pQuery = ps.value; $('#pList').innerHTML = problemListHTML(); };
     if (S.tab === 'problemas') refreshHist(false).then(ch => { if (ch && S.tab === 'problemas') render(); });
-    Drive.sync && paintPill(Drive.state());
+    paintPill(Drive.state());
   }
   async function refreshThumbs(rem) {
     const box = $(rem ? '#thumbsR' : '#thumbs'); if (!box) return;
@@ -1113,13 +1331,29 @@
       toast(`${n} días cargados ✓`); render();
     },
     newTrip: () => tripForm(),
+    dayNewTrip: async () => {
+      if (!val('dLoc')) return toast('Primero elegí la localidad');
+      const t = await quickTrip({ fecha: S.day, localidad: val('dLoc'), cliente: val('dCli'), traslado: val('dTras'), motivo: val('dCli') || val('dLoc') });
+      const sel = $('#dTrip'); sel.insertAdjacentHTML('beforeend', `<option value="${t.id}">✓ ${E(tripName(t))} ${U.ddmm(t.desde)}</option>`); sel.value = t.id;
+      toast('Viaje creado ✓ Anotá el saldo de la VISA en la pestaña Viajes', 4500);
+    },
+    svcNewTrip: async () => {
+      const f = val('sFecha'); if (!f) return toast('Poné la fecha');
+      const on = document.querySelector('#sTras .on');
+      const t = await quickTrip({ fecha: f, localidad: val('sLoc'), cliente: val('sCli'), motivo: [val('sEq') || val('sModelo'), val('sCli')].filter(Boolean).join(' ') || val('sLoc'),
+        traslado: on && U.TRASLADO_VIAJE.includes(on.dataset.v) ? on.dataset.v : '' });
+      const sel = $('#sTrip'); sel.insertAdjacentHTML('beforeend', `<option value="${t.id}">✓ ${E(tripName(t))} ${U.ddmm(t.desde)}</option>`); sel.value = t.id;
+      toast('Viaje creado ✓ Anotá el saldo de la VISA en la pestaña Viajes', 4500);
+    },
     editTrip: async el => tripForm(await DB.get('trips', el.dataset.id)),
     saveTrip: el => saveTrip(el.dataset.id),
     openTrip: el => { S.tab = 'viajes'; S.tripId = el.dataset.id; render(); window.scrollTo(0, 0); },
     backTrips: () => { S.tripId = null; render(); },
-    newExpense: el => { currentRefId = null; expenseForm(el.dataset.trip); },
+    newExpense: el => { currentRefId = null; expenseForm(el.dataset.trip || ''); },
+    rendirLocal: () => rendirLocalForm(),
+    rendirLocalGo: el => rendirLocal([...document.querySelectorAll('.rlChk')].filter(i => i.checked).map(i => i.dataset.id), el.dataset.m),
     editExpense: async el => { currentRefId = el.dataset.id; expenseForm(null, await DB.get('expenses', el.dataset.id)); },
-    saveExpense: el => saveExpense(el.dataset.id, el.dataset.trip),
+    saveExpense: el => saveExpense(el.dataset.id, el.dataset.trip, !!el.dataset.rendir),
     delExpense: async el => { if (!ask('¿Borrar este gasto?')) return; await DB.del('expenses', el.dataset.id); for (const p of await photosOf(el.dataset.id)) if (!p.synced) await DB.del('photos', p.id); closeSheet(); render(); },
     finishTrip: el => finishTrip(el.dataset.id),
     saveFinish: async el => {
@@ -1147,6 +1381,13 @@
     newService: el => serviceForm(null, { fecha: el.dataset.fecha || U.today(), tripId: el.dataset.trip || null }),
     editService: async el => { currentRefId = el.dataset.id; serviceForm(await DB.get('services', el.dataset.id)); },
     saveService: el => saveService(el.dataset.id),
+    avisoYaz: async el => { const v = await DB.get('services', el.dataset.id); if (v) avisoYazSheet(v); },
+    avisoYazGo: async el => {
+      const v = await DB.get('services', el.dataset.id); if (!v) return;
+      const tel = String(S.cfg.yazTel || '').replace(/\D/g, '');
+      window.open(`https://wa.me/${tel}?text=${encodeURIComponent(yazTexto(v))}`, '_blank', 'noopener');
+      v.avisoYaz = U.today(); await DB.put('services', v); closeSheet(); toast('Listo ✓ Quedó anotado que le avisaste'); render();
+    },
     delService: async el => { if (!ask('¿Borrar esta orden de service?')) return; await DB.del('services', el.dataset.id); for (const p of (await photosOf(el.dataset.id)).concat(await photosOf('rem:' + el.dataset.id))) if (!p.synced) await DB.del('photos', p.id); closeSheet(); render(); },
     addPhoto: async el => { const got = await pickPhotos(!!el.dataset.cam); (el.dataset.r ? pendingRemitos : pendingPhotos).push(...got); refreshThumbs(el.dataset.r); },
     delPend: el => { (el.dataset.r ? pendingRemitos : pendingPhotos).splice(Number(el.dataset.i), 1); refreshThumbs(el.dataset.r); },
@@ -1231,7 +1472,7 @@
     delClient: async el => { if (ask('¿Borrar esta localidad?')) { await DB.del('clients', el.dataset.id); closeSheet(); render(); } },
     saveCfg: async () => {
       Object.assign(S.cfg, { empleado: val('cEmp'), sector: val('cSec'), sucursal: val('cSuc'), inicio: val('cIni') || '08:00', fin: val('cFin') || '16:00',
-        cierre: Math.min(28, Math.max(1, Number(val('cCie')) || 25)), sucursalCorta: val('cSig'), prefijoExtra: $('#cPre').checked, mailTo: val('cMail').trim() });
+        cierre: Math.min(28, Math.max(1, Number(val('cCie')) || 25)), sucursalCorta: val('cSig'), prefijoExtra: $('#cPre').checked, mailTo: val('cMail').trim(), yazTel: val('cYaz') });
       await saveCfg(); toast('Ajustes guardados ✓'); render();
     },
     driveSetup,
