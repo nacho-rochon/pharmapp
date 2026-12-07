@@ -95,3 +95,11 @@ pre.code{white-space:pre-wrap;word-break:break-all;background:#fff;border:1px so
 .list li.pok{background:#e9f7ef;margin:0 -14px;padding-left:14px;padding-right:14px;border-left:4px solid #1d8a4e}
 .list li.ppend{background:#fff6d6;margin:0 -14px;padding-left:14px;padding-right:14px;border-left:4px solid #d4a106}
 .tabs button{font-size:11px}
+/* v18: buscador de clientes */
+.cpick{position:relative}
+.cpick-dd{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:60;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.15);max-height:45vh;overflow:auto;-webkit-overflow-scrolling:touch}
+.cpick-i{padding:12px 14px;border-bottom:1px solid var(--line);font-size:16px;cursor:pointer}
+.cpick-i:last-child{border-bottom:0}
+.cpick-i:active{background:var(--pri2)}
+.cpick-i span{display:block;color:var(--mute);font-size:13px;margin-top:2px}
+.cpick-h{padding:8px 14px;color:var(--mute);font-size:13px;background:var(--bg)}

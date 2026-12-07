@@ -261,18 +261,38 @@
     h += `<div class="card"><ul class="list"><li class="lhead"><div class="grow">Día</div><span class="cnt">Services</span><span class="cnt">Compro&shy;bantes</span></li>${P.days.slice().reverse().map(d => `<li class="${dayClass(dm[d], d)}" data-act="goDay" data-d="${d}"><div class="grow"><div class="t">${U.DIAS[U.dow(d)]} ${U.ddmm(d)}</div>${dayStatus(dm[d], d)}</div>${cols(d)}</li>`).join('')}</ul></div>`;
     return h;
   }
+  // tipo de día de viaje según el viaje de la orden: un solo día = ida y vuelta; si dura más, ida / otra localidad / regreso
+  async function tipoViajeDe(v) {
+    const t = v.tripId ? await DB.get('trips', v.tripId) : null;
+    if (!t || !t.hasta || t.hasta === t.desde) return 'idavuelta';
+    return v.fecha === t.desde ? 'viaje' : v.fecha === t.hasta ? 'regreso' : 'otra';
+  }
+  const svcResumen = v => [v.cliente, v.equipo || v.modelo, v.tipo].filter(Boolean).join(' – ');
+  const svcMotivo = svs => [...new Set(svs.map(v => [v.cliente, v.equipo || v.modelo].filter(Boolean).join(' ')).filter(Boolean))].join(' + ');
   async function editDay(tipo) {
     const s = S.day;
     const rec = (await DB.get('days', s)) || {};
-    const t = tipo || rec.tipo || 'normal';
     const cl = await clients();
+    const svs = (await DB.all('services')).filter(v => v.fecha === s);
     const opts = clientOptions(cl);
     const trAll = await trips();
     const openTrips = tripsPara(trAll, s, rec.tripId);
     const r = Object.assign({ inicio: S.cfg.inicio, fin: S.cfg.fin }, rec);
+    // si ya hay órdenes de service de ese día, el día se completa con ellas (no se carga dos veces)
+    const locCl = x => cl.find(c => simp(c.localidad) === simp(x));
+    let fuera = false;
+    if (svs.length) {
+      const conLoc = svs.find(v => v.localidad);
+      if (!r.localidad && conLoc) { const c = locCl(conLoc.localidad); r.localidad = c ? c.localidad : conLoc.localidad; if (c && c.km != null && r.km == null) r.km = c.km; }
+      if (!r.cliente) r.cliente = svs.map(v => v.cliente).filter(Boolean).filter((x, i, a) => a.findIndex(y => mismoCliente(x, y)) === i).join(', ');
+      if (!r.tripId) { const v = svs.find(x => x.tripId); if (v) r.tripId = v.tripId; }
+      if (!r.traslado) { const v = svs.find(x => U.TRASLADO_VIAJE.includes(x.traslado)); if (v) r.traslado = v.traslado; }
+      const c = r.localidad && locCl(r.localidad); fuera = !!(c && U.num(c.km) > 0);
+    }
     // si viene de otro tipo, sugerimos la localidad del día anterior (útil para "otra localidad" y "regreso")
-    if (!rec.localidad) { const prev = await DB.get('days', U.addDays(s, -1)); if (prev && prev.localidad) { r.localidad = prev.localidad; r.km = prev.km; r.cliente = prev.cliente; r.tripId = prev.tripId; r.traslado = prev.traslado; } }
+    if (!r.localidad) { const prev = await DB.get('days', U.addDays(s, -1)); if (prev && prev.localidad) { r.localidad = prev.localidad; r.km = prev.km; r.cliente = r.cliente || prev.cliente; r.tripId = r.tripId || prev.tripId; r.traslado = r.traslado || prev.traslado; } }
     if (!r.tripId) { const tf = tripDeFecha(trAll, s); if (tf) r.tripId = tf.id; }
+    const t = tipo || rec.tipo || (fuera ? await tipoViajeDe({ fecha: s, tripId: r.tripId }) : 'normal');
     currentRefId = 'day:' + s;
     const ph = await photosOf(currentRefId);
     pendingPhotos = [];
@@ -286,10 +306,10 @@
         <label>Medio de traslado</label><select id="dTras"><option value="">— elegir —</option>${U.TRASLADO_VIAJE.map(x => `<option ${x === (r.traslado || (openTrips.find(y => y.id === r.tripId) || {}).traslado) ? 'selected' : ''}>${x}</option>`).join('')}</select>
         <label id="dLocLbl">Localidad</label><select id="dLoc"><option value="">— elegir —</option>${cl.map(c => `<option value="${E(c.localidad)}" data-km="${c.km ?? ''}" ${c.localidad === r.localidad ? 'selected' : ''}>${E(c.localidad)} (${c.km ?? '?'} km)</option>`).join('')}
           ${r.localidad && !cl.some(c => c.localidad === r.localidad) ? `<option selected>${E(r.localidad)}</option>` : ''}</select>
-        <div class="grid2"><div id="dKmBox"><label id="dKmLbl">Km</label><input inputmode="numeric" id="dKm" value="${E(r.km ?? '')}"></div>
-        <div><label>Cliente / lugar</label><input id="dCli" list="dlCli" value="${E(r.cliente || '')}"></div></div>
+        <div id="dKmBox"><label id="dKmLbl">Km</label><input inputmode="numeric" id="dKm" value="${E(r.km ?? '')}"></div>
         <div id="dKmHint" class="banner ok small" style="margin:8px 0 0;display:none"></div>
-        <datalist id="dlCli">${opts.map(o => `<option value="${E(o.nombre)}">${E(o.localidad)}</option>`).join('')}</datalist>
+        <label>Cliente / lugar</label><input id="dCli" value="${E(r.cliente || '')}" placeholder="Tocá para ver los clientes de la localidad">
+        <div class="mute small">Si fuiste a más de uno, tocá cada cliente de la lista.</div>
       </div>
       <div id="dViajaBox"><div class="grid2"><div><label>Hora de salida</label><input type="time" id="dSal" value="${E(r.salida || S.cfg.inicio)}"></div>
         <div><label>Hora de llegada</label><input type="time" id="dLle" value="${E(r.llegada || '')}"></div></div>
@@ -300,7 +320,8 @@
       <div id="dEstudio"><label>Comprobante de la universidad</label>
         <div class="btns two"><button class="btn pri" data-act="addPhoto" data-cam="1">📷 Sacar foto</button><button class="btn" data-act="addPhoto">🖼️ Galería</button></div>
         <div class="thumbs" id="thumbs">${thumbsHTML(ph, [])}</div></div>
-      <label>Observaciones</label><textarea id="dObs" placeholder="Ej: cambio de jeringas AU700, mapeo de aguja DxH900">${E(rec.obs || '')}</textarea>
+      ${svs.length ? `<div class="banner ok small" style="margin-top:14px">🔧 <b>Services de este día:</b> ${svs.map(v => E(svcResumen(v))).join(' · ')}<br>Ya quedan en el día y en el viaje: no hace falta repetirlos.</div>` : ''}
+      <label>Observaciones</label><textarea id="dObs" placeholder="${svs.length ? 'Solo si hay algo más para agregar' : 'Ej: cambio de jeringas AU700, mapeo de aguja DxH900'}">${E(rec.obs || '')}</textarea>
       <div id="dCalc" class="mute small" style="margin-top:6px"></div>
       <div class="btns"><button class="btn pri big" data-act="saveDay">Guardar</button></div>`, box => {
       const show = (id, on) => { box.querySelector(id).style.display = on ? '' : 'none'; };
@@ -325,6 +346,7 @@
         box.querySelector('#dCalc').textContent = c.dur ? `Total ${U.fmtHs(c.dur)} hs${c.extra ? ` · ${U.fmtHs(c.extra)} hs extra` : ''}` : '';
       };
       box.querySelector('#dTipo').onchange = upd;
+      clientPicker(box, 'dCli', { loc: 'dLoc', multi: true });
       for (const id of ['#dIni', '#dFin', '#dSal', '#dLle']) box.querySelector(id).oninput = upd;
       box.querySelector('#dLoc').onchange = e => {
         const o = e.target.selectedOptions[0]; if (o && o.dataset.km) box.querySelector('#dKm').value = val('dTipo') === 'idavuelta' ? U.num(o.dataset.km) * 2 : o.dataset.km;
@@ -408,11 +430,12 @@
       <label>Lugar de viaje</label><select id="tLoc"><option value="">— elegir —</option>${cl.map(c => `<option ${c.localidad === t.localidad ? 'selected' : ''}>${E(c.localidad)}</option>`).join('')}
         ${t.localidad && !cl.some(c => c.localidad === t.localidad) ? `<option selected>${E(t.localidad)}</option>` : ''}</select>
       <label>Medio de traslado</label><select id="tTras"><option value="">— elegir —</option>${U.TRASLADO_VIAJE.map(x => `<option ${x === t.traslado ? 'selected' : ''}>${x}</option>`).join('')}</select>
-      <label>Cliente</label><input id="tCli" list="tlCli" value="${E(t.cliente || '')}"><datalist id="tlCli">${opts.map(o => `<option value="${E(o.nombre)}">${E(o.localidad)}</option>`).join('')}</datalist>
+      <label>Cliente</label><input id="tCli" value="${E(t.cliente || '')}" placeholder="Tocá para ver los clientes del lugar">
       <div class="grid2"><div><label>Desde</label><input type="date" id="tDes" value="${E(t.desde)}"></div><div><label>Hasta</label><input type="date" id="tHas" value="${E(t.hasta || t.desde)}"></div></div>
       <label>💳 Saldo VISA al salir ($)</label><input inputmode="decimal" id="tSal" placeholder="Ej: 333969,17" value="${t.saldoIda ?? ''}">
       ${st ? `<div class="mute small">Completado con el saldo calculado (${E(st.A.txt)} menos los gastos con la VISA). Si en la tarjeta ves otro número, poné el real.</div>` : ''}
       <div class="btns"><button class="btn pri big" data-act="saveTrip" data-id="${t.id || ''}">Guardar viaje</button></div>`, box => {
+      clientPicker(box, 'tCli', { loc: 'tLoc', multi: true });
       box.querySelector('#tLoc').onchange = e => { const c = cl.find(x => x.localidad === e.target.value); if (c && !val('tCli')) box.querySelector('#tCli').value = String(c.clientes || '').split(',')[0].trim(); };
     });
   }
@@ -731,17 +754,24 @@
     return (A.length > 0 && A.every(t => sb.includes(t))) || (B.length > 0 && B.every(t => sa.includes(t)));
   }
   async function equiposLista() {
-    const out = [], seen = new Set();
+    const raw = [];
     const add = (e, src) => {
       if (!e.modelo) return;
-      const k = e.serie ? 's:' + simp(e.serie).replace(/ /g, '') : 'm:' + simp(e.cliente) + '|' + simp(e.modelo);
-      if (seen.has(k)) return; seen.add(k);
-      out.push({ cliente: e.cliente || '', localidad: e.localidad || '', marca: e.proveedor || e.marca || '', modelo: e.modelo, serie: e.serie || '', estado: e.estado || '', src });
+      raw.push({ cliente: e.cliente || '', localidad: e.localidad || '', marca: e.proveedor || e.marca || '', modelo: e.modelo, serie: e.serie || '', estado: e.estado || '', src });
     };
     for (const e of S.equipos) add(e, 'app');
     for (const v of await DB.all('services')) add(v, 'service');
     for (const p of await DB.all('problemas')) add(p, 'problema');
     for (const h of S.hist) add(h, 'hist');
+    // sin repetidos: mismo N° de serie = uno; sin N° de serie se junta con el del mismo modelo y mismo cliente (aunque esté escrito distinto)
+    const ns = x => simp(x).replace(/ /g, '');
+    const out = [];
+    for (const e of raw.filter(x => x.serie).concat(raw.filter(x => !x.serie))) {
+      const igual = e.serie ? out.find(x => ns(x.serie) === ns(e.serie))
+        : out.find(x => ns(x.modelo) === ns(e.modelo) && ((!x.cliente && !e.cliente) || mismoCliente(x.cliente, e.cliente)));
+      if (igual) { for (const k of ['localidad', 'marca', 'cliente']) if (!igual[k] && e[k]) igual[k] = e[k]; continue; }
+      out.push(e);
+    }
     return out;
   }
   async function equiposDe(cli, loc) {
@@ -754,6 +784,74 @@
   }
   // nombres de clientes de "Equipos en clientes" para sugerir al escribir
   const clientesApp = () => [...new Set(S.equipos.map(e => e.cliente).filter(Boolean))];
+  // todos los clientes conocidos, sin repetidos (mismo cliente escrito distinto = uno), con su localidad
+  async function clientesTodos() {
+    const out = [];
+    const add = (n, loc, fijo = false) => {
+      n = String(n || '').trim(); loc = String(loc || '').trim(); if (!n) return;
+      const x = out.find(o => mismoCliente(o.nombre, n) && (!o.localidad || !loc || simp(o.localidad) === simp(loc)));
+      if (x) { if (!x.localidad && loc) x.localidad = loc; if (!x.fijo && /[()]/.test(x.nombre) && !/[()]/.test(n)) x.nombre = n; return; }
+      out.push({ nombre: n, localidad: loc, fijo });
+    };
+    for (const o of clientOptions(await clients())) add(o.nombre, o.localidad, true); // los de Pharmapp mandan
+    for (const e of S.equipos) add(e.cliente, e.localidad);
+    for (const v of await DB.all('services')) add(v.cliente, v.localidad);
+    for (const p of await DB.all('problemas')) add(p.cliente, p.localidad);
+    for (const h of S.hist) add(h.cliente, h.localidad);
+    return out;
+  }
+  // campo cliente con buscador: al tocarlo muestra los clientes de la localidad; al tipear busca entre todos
+  function clientPicker(box, id, o = {}) {
+    const inp = box.querySelector('#' + id); if (!inp) return;
+    inp.removeAttribute('list'); inp.setAttribute('autocomplete', 'off');
+    const wrap = document.createElement('div'); wrap.className = 'cpick';
+    inp.parentNode.insertBefore(wrap, inp); wrap.appendChild(inp);
+    const dd = document.createElement('div'); dd.className = 'cpick-dd'; dd.hidden = true; wrap.appendChild(dd);
+    let lista = [], res = [], typed = false, abierto = false;
+    clientesTodos().then(l => { lista = l; if (abierto) show(); });
+    const partes = () => inp.value.split(',').map(x => x.trim()).filter(Boolean);
+    const enLoc = (c, L) => !!(L && c.localidad && simp(c.localidad) === simp(L));
+    const show = () => {
+      abierto = true;
+      const L = o.loc ? val(o.loc) : '';
+      const q = typed ? (o.multi ? inp.value.split(',').pop() : inp.value) : '';
+      const qt = simp(q).split(' ').filter(Boolean);
+      res = lista.filter(c => qt.every(t => simp(c.nombre + ' ' + c.localidad).includes(t)));
+      let soloLoc = false;
+      if (!qt.length && L) { const r = res.filter(c => enLoc(c, L)); if (r.length) { res = r; soloLoc = true; } }
+      res.sort((a, b) => (enLoc(b, L) - enLoc(a, L)) || a.nombre.localeCompare(b.nombre));
+      res = res.slice(0, 40);
+      const ya = partes().map(simp);
+      dd.innerHTML = (soloLoc ? `<div class="cpick-h">Clientes de ${E(L)} · tipeá para buscar otros</div>` : '') +
+        (o.multi && !qt.length && partes().length ? '<div class="cpick-h">Tocá para sumar o sacar un cliente</div>' : '') +
+        (res.length ? res.map((c, i) => `<div class="cpick-i" data-i="${i}">${o.multi && ya.includes(simp(c.nombre)) ? '✓ ' : ''}<b>${E(c.nombre)}</b>${c.localidad ? `<span>${E(c.localidad)}</span>` : ''}</div>`).join('')
+          : `<div class="cpick-h">${lista.length ? 'No hay coincidencias: queda como lo escribiste' : 'Todavía no hay clientes cargados'}</div>`);
+      dd.hidden = false;
+    };
+    const hide = () => { abierto = false; dd.hidden = true; };
+    const pick = c => {
+      if (o.multi) {
+        let p = partes(); if (typed && p.length) p.pop();
+        const k = simp(c.nombre);
+        p = p.some(x => simp(x) === k) ? p.filter(x => simp(x) !== k) : p.concat(c.nombre);
+        inp.value = p.join(', ');
+      } else inp.value = c.nombre;
+      typed = false;
+      if (o.loc && c.localidad && !val(o.loc)) {
+        const le = box.querySelector('#' + o.loc);
+        if (le.tagName === 'SELECT') { const op = [...le.options].find(x => x.value && simp(x.value) === simp(c.localidad)); if (op) le.value = op.value; }
+        else le.value = c.localidad;
+        le.dispatchEvent(new Event('change'));
+      }
+      inp.dispatchEvent(new Event('change'));
+      if (o.multi) show(); else { hide(); inp.blur(); }
+    };
+    inp.addEventListener('focus', () => { typed = false; show(); });
+    inp.addEventListener('input', () => { typed = true; show(); });
+    inp.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== inp) hide(); }, 200));
+    dd.addEventListener('mousedown', e => e.preventDefault());
+    dd.addEventListener('click', e => { const it = e.target.closest('.cpick-i'); if (it) pick(res[Number(it.dataset.i)]); });
+  }
   // arma la lista "Equipo del cliente" y completa marca, modelo, serie y localidad al elegir uno
   function wireEquipos(box, ids, onPick) {
     const sel = box.querySelector('#' + ids.sel), hint = box.querySelector('#' + ids.hint);
@@ -835,9 +933,11 @@
       <div><label>Viaje (para la rendición)</label><select id="sTrip">${tripOpts(tripsPara(tr, v.fecha, v.tripId), v.fecha, v.tripId)}</select></div></div>
       <div class="mute small" id="sTripHint"></div>
       <button class="btn ghost" data-act="svcNewTrip" id="sNewTrip" style="margin-top:6px">➕ Crear viaje para esta fecha</button>
+      <button class="btn ghost" data-act="svcDay" data-id="${v.id || ''}" id="sDayBtn" style="margin-top:6px">🗓️ Guardar y cargar el día como viaje</button>
+      <div class="mute small" id="sDayHint"></div>
       ${v.id ? '' : `<div class="card" id="sCheck" style="margin-top:12px"><b>🧰 Antes de ir</b><div id="sCheckList"></div></div>`}
       <label>Medio de traslado</label><div class="seg" id="sTras">${U.TRASLADO_SERVICE.map(x => `<button data-act="pickTras" data-v="${x}" class="${x === v.traslado ? 'on' : ''}">${x}</button>`).join('')}</div>
-      <label>Cliente</label><input id="sCli" list="slCli" value="${E(v.cliente || '')}"><datalist id="slCli">${opts.map(o => `<option value="${E(o.nombre)}">${E(o.localidad)}</option>`).join('')}${clientesApp().filter(n => !opts.some(o => o.nombre === n)).map(n => `<option value="${E(n)}">`).join('')}</datalist>
+      <label>Cliente</label><input id="sCli" value="${E(v.cliente || '')}" placeholder="Tocá o tipeá para buscar">
       <label>Localidad</label><input id="sLoc" list="slLoc" value="${E(v.localidad || '')}"><datalist id="slLoc">${cl.map(c => `<option value="${E(c.localidad)}">`).join('')}</datalist>
       <label>Equipo del cliente</label><select id="sEqSel"></select><div class="mute small" id="sEqHint"></div>
       <div class="grid2"><div><label>Equipo</label><input id="sEq" list="slEq" value="${E(v.equipo || '')}" placeholder="AU700"></div>
@@ -887,6 +987,7 @@
         if (prev) for (const [id, k] of [['sEq', 'equipo'], ['sMarca', 'marca'], ['sModelo', 'modelo'], ['sCli', 'cliente'], ['sLoc', 'localidad']]) { const el = box.querySelector('#' + id); if (!el.value) el.value = prev[k] || ''; }
         idx();
       };
+      clientPicker(box, 'sCli', { loc: 'sLoc' });
       box.querySelector('#sCli').addEventListener('change', e => { const o = opts.find(x => x.nombre === e.target.value); if (o && !val('sLoc')) box.querySelector('#sLoc').value = o.localidad; }, true);
       const refill = wireEquipos(box, { sel: 'sEqSel', hint: 'sEqHint', cli: 'sCli', loc: 'sLoc', marca: 'sMarca', modelo: 'sModelo', serie: 'sSerie' },
         e => { if (!val('sEq')) box.querySelector('#sEq').value = e.modelo; idx(); check(); });
@@ -896,7 +997,16 @@
         const f = val('sFecha'), t = tr.find(x => x.id === val('sTrip'));
         box.querySelector('#sTripHint').textContent = t ? (tripCubre(t, f) ? '' : '⚠️ Ese viaje no incluye la fecha de la orden.') : (tripDeFecha(tr, f) ? '' : 'No hay viaje para esta fecha. Si viajaste, crealo acá abajo.');
         box.querySelector('#sNewTrip').style.display = t ? 'none' : '';
+        dayHint();
       };
+      // ¿el día de la orden ya está cargado como viaje?
+      const dayHint = async () => {
+        const f = val('sFecha'), d = f ? await DB.get('days', f) : null, T = d && U.TIPOS[d.tipo];
+        const btn = box.querySelector('#sDayBtn'), h = box.querySelector('#sDayHint');
+        if (T && T.viaje) { btn.style.display = 'none'; h.textContent = `✓ El ${U.ddmm(f)} ya está cargado como "${T.label}".`; }
+        else { btn.style.display = ''; h.textContent = 'Si viajaste, guarda la orden y abre el día ya completo (localidad, km, cliente y viaje): solo ponés la hora de llegada.'; }
+      };
+      box.querySelector('#sLoc').addEventListener('change', () => dayHint());
       box.querySelector('#sFecha').onchange = () => {
         const f = val('sFecha'), sel = box.querySelector('#sTrip'), keep = val('sTrip'), t = tr.find(x => x.id === keep);
         const nuevo = t && tripCubre(t, f) ? keep : ((tripDeFecha(tr, f) || {}).id || (v.id ? keep : ''));
@@ -921,7 +1031,7 @@
     });
     serviceForm.existing = existing;
   }
-  async function saveService(id) {
+  async function saveService(id, opt = {}) {
     const v = (id && await DB.get('services', id)) || { id: DB.id(), created: Date.now() };
     const est = document.querySelector('#sEst .on'), tr = document.querySelector('#sTras .on');
     const estado = est ? est.dataset.v : 'Resuelto';
@@ -945,7 +1055,13 @@
     const hadPhotos = (serviceForm.existing || []).length + pendingPhotos.length > 0;
     await DB.put('services', v);
     await storePhotos('service', v.id);
-    closeSheet(); toast(hadPhotos ? 'Orden guardada ✓' : '⚠️ Guardada sin foto de la hoja firmada', 3500); render();
+    closeSheet(); toast(hadPhotos ? 'Orden guardada ✓' : '⚠️ Guardada sin foto de la hoja firmada', 3500);
+    if (opt.thenDay && !v.tripId) { // viaje para la rendición, armado con la orden
+      const t = await quickTrip({ fecha: v.fecha, localidad: v.localidad, cliente: v.cliente, motivo: svcMotivo([v]) || v.localidad, traslado: U.TRASLADO_VIAJE.includes(v.traslado) ? v.traslado : '' });
+      v.tripId = t.id; await DB.put('services', v);
+    }
+    if (opt.thenDay) { S.tab = 'dia'; S.tripId = null; S.day = v.fecha; await render(); window.scrollTo(0, 0); return editDay(await tipoViajeDe(v)); }
+    render();
     // terminó un mantenimiento: ofrecer el aviso a Yazmin
     if (/mantenimiento/i.test(v.tipo) && estado === 'Resuelto' && v.tareas && !v.avisoYaz) avisoYazSheet(v);
   }
@@ -1027,7 +1143,7 @@
     openSheet(p.id ? 'Problema' : 'Nuevo problema', `
       ${src === 'hist' ? '<div class="banner ok">📚 Está en BASE COMUN. Si lo editás, se actualiza la fila del historial y en NOTAS queda una entrada nueva de "actualización".</div>' : ''}
       <label>Fecha</label><input type="date" id="pFecha" value="${E(p.fecha || U.today())}">
-      <label>Cliente</label><input id="pCli" list="plCli" value="${E(p.cliente || '')}"><datalist id="plCli">${opts.map(o => `<option value="${E(o.nombre)}">${E(o.localidad)}</option>`).join('')}${clientesApp().filter(n => !opts.some(o => o.nombre === n)).map(n => `<option value="${E(n)}">`).join('')}</datalist>
+      <label>Cliente</label><input id="pCli" value="${E(p.cliente || '')}" placeholder="Tocá o tipeá para buscar">
       <label>Localidad</label><input id="pLoc" list="plLoc" value="${E(p.localidad || '')}"><datalist id="plLoc">${cl.map(c => `<option value="${E(c.localidad)}">`).join('')}</datalist>
       <label>Equipo del cliente</label><select id="pEqSel"></select><div class="mute small" id="pEqHint"></div>
       <div class="grid2"><div><label>Marca / proveedor</label><input id="pMarca" list="plMarca" value="${E(p.marca || p.proveedor || '')}"></div>
@@ -1044,6 +1160,7 @@
       ${p.nota || p.baseNota ? `<div class="mute small" style="margin-top:8px">📚 <a href="${E(p.nota || p.baseNota)}" target="_blank" rel="noopener">Ver notas del equipo</a></div>` : ''}
       <div class="btns"><button class="btn pri big" data-act="saveProblema" data-id="${E(p.id || '')}" data-src="${src || ''}">${p.id ? 'Guardar cambios' : 'Guardar problema'}</button>
       ${src === 'problema' ? `<button class="btn bad" data-act="delProblema" data-id="${E(p.id)}">Borrar del celu</button>` : ''}</div>`, box => {
+      clientPicker(box, 'pCli', { loc: 'pLoc' });
       box.querySelector('#pCli').addEventListener('change', e => { const o = opts.find(x => x.nombre === e.target.value); if (o && !val('pLoc')) box.querySelector('#pLoc').value = o.localidad; }, true);
       wireEquipos(box, { sel: 'pEqSel', hint: 'pEqHint', cli: 'pCli', loc: 'pLoc', marca: 'pMarca', modelo: 'pModelo', serie: 'pSerie' });
     });
@@ -1264,7 +1381,7 @@
       <button class="btn" data-act="importViajes">🧳 Importar viajes de service (2025–2026)</button>` : ''}</div></div>`;
     h += `<h2>Copia de seguridad</h2><div class="card"><div class="mute small">Todo se guarda en este celu. Además de Drive, podés bajar una copia de tus datos (sin fotos) o restaurarla en otro celu.</div>
       <div class="btns two"><button class="btn" data-act="exportJson">⬇️ Exportar datos</button><button class="btn" data-act="importJson">⬆️ Restaurar</button></div></div>
-      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v17 · funciona sin internet</div>`;
+      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v18 · funciona sin internet</div>`;
     return h;
   }
   async function importViajes() {
@@ -1428,9 +1545,11 @@
     newTrip: () => tripForm(),
     dayNewTrip: async () => {
       if (!val('dLoc')) return toast('Primero elegí la localidad');
-      const t = await quickTrip({ fecha: S.day, localidad: val('dLoc'), cliente: val('dCli'), traslado: val('dTras'), motivo: val('dCli') || val('dLoc') });
+      const svs = (await DB.all('services')).filter(v => v.fecha === S.day);
+      const t = await quickTrip({ fecha: S.day, localidad: val('dLoc'), cliente: val('dCli'), traslado: val('dTras'), motivo: svcMotivo(svs) || val('dCli') || val('dLoc') });
+      let n = 0; for (const v of svs.filter(x => !x.tripId)) { v.tripId = t.id; await DB.put('services', v); n++; }
       const sel = $('#dTrip'); sel.insertAdjacentHTML('beforeend', `<option value="${t.id}">✓ ${E(tripName(t))} ${U.ddmm(t.desde)}</option>`); sel.value = t.id;
-      toast('Viaje creado ✓ Anotá el saldo de la VISA en la pestaña Viajes', 4500);
+      toast(`Viaje creado ✓${n ? ` con ${n} orden(es) de service` : ''}. Anotá el saldo de la VISA en la pestaña Viajes`, 4500);
     },
     svcNewTrip: async () => {
       const f = val('sFecha'); if (!f) return toast('Poné la fecha');
@@ -1499,6 +1618,7 @@
     newService: el => serviceForm(null, { fecha: el.dataset.fecha || U.today(), tripId: el.dataset.trip || null }),
     editService: async el => { currentRefId = el.dataset.id; serviceForm(await DB.get('services', el.dataset.id)); },
     saveService: el => saveService(el.dataset.id),
+    svcDay: el => { if (!val('sLoc')) return toast('Poné la localidad'); return saveService(el.dataset.id, { thenDay: true }); },
     avisoYaz: async el => { const v = await DB.get('services', el.dataset.id); if (v) avisoYazSheet(v); },
     avisoYazGo: async el => {
       const v = await DB.get('services', el.dataset.id); if (!v) return;
