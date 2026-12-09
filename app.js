@@ -698,6 +698,10 @@
     const photos = await DB.all('photos');
     let h = `<h2>Órdenes de service</h2><div class="btns"><button class="btn pri big" data-act="newService">➕ Nueva orden de service</button></div>`;
     if (!list.length) return h + '<div class="empty">Todavía no cargaste órdenes.<br>Cada vez que visites un cliente, cargá la orden y sacale foto a la hoja firmada.</div>';
+    const abiertas = list.filter(v => U.estadoDe(v) !== 'Resuelto' && v.problema);
+    if (abiertas.length) h += `<h3>🟡 Sin terminar <span class="mute small">(${abiertas.length})</span></h3><div class="card"><ul class="list">${abiertas.map(v => `<li data-act="editService" data-id="${v.id}"><div class="grow"><div class="t">${E(v.cliente || 'Sin cliente')} · ${E(v.modelo || v.equipo || '')}</div>
+      <div class="s">${U.ddmm(v.fecha)} · ${E(U.estadoDe(v))} · ${E(String(v.problema).slice(0, 70))}</div></div>›</li>`).join('')}</ul></div>
+      <div class="mute small">Si volvés por el mismo problema, abrí la orden y completala: no cargues otra.</div>`;
     const groups = {};
     for (const v of list) (groups[U.periodOf(v.fecha, S.cfg.cierre)] = groups[U.periodOf(v.fecha, S.cfg.cierre)] || []).push(v);
     for (const [k, vs] of Object.entries(groups)) {
@@ -762,7 +766,7 @@
     for (const e of S.equipos) add(e, 'app');
     for (const v of await DB.all('services')) add(v, 'service');
     for (const p of await DB.all('problemas')) add(p, 'problema');
-    for (const h of S.hist) add(h, 'hist');
+    for (const h of S.hist) if (!anulada(h)) add(h, 'hist');
     // sin repetidos: mismo N° de serie = uno; sin N° de serie se junta con el del mismo modelo y mismo cliente (aunque esté escrito distinto)
     const ns = x => simp(x).replace(/ /g, '');
     const out = [];
@@ -797,7 +801,7 @@
     for (const e of S.equipos) add(e.cliente, e.localidad);
     for (const v of await DB.all('services')) add(v.cliente, v.localidad);
     for (const p of await DB.all('problemas')) add(p.cliente, p.localidad);
-    for (const h of S.hist) add(h.cliente, h.localidad);
+    for (const h of S.hist) if (!anulada(h)) add(h.cliente, h.localidad);
     return out;
   }
   // campo cliente con buscador: al tocarlo muestra los clientes de la localidad; al tipear busca entre todos
@@ -883,14 +887,30 @@
     return fill;
   }
   let baseBusy = false;
+  // anota para anular en BASE COMUN algo que ya se había mandado
+  async function anularEnBase(id, motivo) {
+    const x = ((await DB.get('settings', 'anular')) || {}).value || [];
+    if (!x.some(a => a.id === id)) x.push({ id, motivo, ts: Date.now() });
+    await DB.put('settings', { key: 'anular', value: x });
+    S.hist = S.hist.filter(h => h.id !== id);
+    syncBase();
+  }
+  const anulada = h => /anulad/i.test(h.estado || '');
   async function syncBase() {
     const pend = (await DB.all('services')).filter(v => v.basePend && !v.baseOff).map(v => Object.assign(v, { _store: 'services' }))
       .concat((await DB.all('problemas')).filter(v => v.basePend).map(v => Object.assign(v, { _store: 'problemas' })))
       .sort((a, b) => a.fecha.localeCompare(b.fecha));
-    S.base.pend = pend.length; paintPill();
-    if (baseBusy || !pend.length || !Drive.configured(S.cfg) || !navigator.onLine) return;
+    const anul = ((await DB.get('settings', 'anular')) || {}).value || [];
+    S.base.pend = pend.length + anul.length; paintPill();
+    if (baseBusy || !(pend.length + anul.length) || !Drive.configured(S.cfg) || !navigator.onLine) return;
     baseBusy = true; S.base.err = ''; paintPill();
     try {
+      // órdenes o problemas borrados en el celu: su fila del HISTORIAL queda "Anulada" (no se borra)
+      for (const a of anul.slice()) {
+        await Drive.anular(S.cfg, a.id, a.motivo);
+        anul.splice(anul.indexOf(a), 1); await DB.put('settings', { key: 'anular', value: anul });
+        S.hist = S.hist.filter(h => h.id !== a.id); S.base.pend = Math.max(0, S.base.pend - 1); paintPill();
+      }
       for (const v of pend) {
         const of = oficial(v.marca, v.modelo); // nombre oficial del INDICE (ej. "Cm260" → "CM 260")
         const payload = { id: v.id, fecha: v.fecha, tecnico: S.cfg.empleado || '', sucursal: S.cfg.sucursal || '', cliente: v.cliente || '', localidad: v.localidad || '',
@@ -907,7 +927,7 @@
         if (r.notaError) S.base.err = 'Se guardó en el HISTORIAL pero no la nota del equipo: ' + r.notaError;
       }
       S.base.ok = new Date();
-      if (pend.length) S.histAt = 0; // hubo cambios: refrescar la lista de Problemas
+      if (pend.length || anul.length) S.histAt = 0; // hubo cambios: refrescar la lista de Problemas
     } catch (e) { S.base.err = e.message || String(e); }
     finally { baseBusy = false; paintPill(); }
   }
@@ -939,7 +959,7 @@
       <label>Medio de traslado</label><div class="seg" id="sTras">${U.TRASLADO_SERVICE.map(x => `<button data-act="pickTras" data-v="${x}" class="${x === v.traslado ? 'on' : ''}">${x}</button>`).join('')}</div>
       <label>Cliente</label><input id="sCli" value="${E(v.cliente || '')}" placeholder="Tocá o tipeá para buscar">
       <label>Localidad</label><input id="sLoc" list="slLoc" value="${E(v.localidad || '')}"><datalist id="slLoc">${cl.map(c => `<option value="${E(c.localidad)}">`).join('')}</datalist>
-      <label>Equipo del cliente</label><select id="sEqSel"></select><div class="mute small" id="sEqHint"></div>
+      <label>Equipo del cliente</label><select id="sEqSel"></select><div class="mute small" id="sEqHint"></div><div id="sDupBox"></div>
       <div class="grid2"><div><label>Equipo</label><input id="sEq" list="slEq" value="${E(v.equipo || '')}" placeholder="AU700"></div>
       <div><label>Marca / proveedor</label><input id="sMarca" list="slMarca" value="${E(v.marca || '')}"></div>
       <div><label>Modelo</label><input id="sModelo" list="slModelo" value="${E(v.modelo || '')}"></div>
@@ -1007,6 +1027,14 @@
         else { btn.style.display = ''; h.textContent = 'Si viajaste, guarda la orden y abre el día ya completo (localidad, km, cliente y viaje): solo ponés la hora de llegada.'; }
       };
       box.querySelector('#sLoc').addEventListener('change', () => dayHint());
+      // aviso de orden parecida (solo en orden nueva)
+      const dupHint = async () => {
+        const b = box.querySelector('#sDupBox'); if (v.id || !b) return;
+        const d = await ordenParecida({ fecha: val('sFecha'), cliente: val('sCli'), modelo: val('sModelo'), serie: val('sSerie') });
+        b.innerHTML = d ? `<div class="banner warn small" style="margin-top:8px">⚠️ Ya tenés una orden de <b>${E(d.cliente)}${d.modelo ? ' · ' + E(d.modelo) : ''}</b> del ${U.ddmm(d.fecha)}${U.estadoDe(d) !== 'Resuelto' ? ' sin terminar' : ''}. <a href="#" data-act="editService" data-id="${d.id}">Abrir esa</a> para completarla en vez de crear otra.</div>` : '';
+      };
+      for (const id of ['sCli', 'sModelo', 'sSerie', 'sFecha', 'sEqSel']) box.querySelector('#' + id).addEventListener('change', dupHint);
+      dupHint();
       box.querySelector('#sFecha').onchange = () => {
         const f = val('sFecha'), sel = box.querySelector('#sTrip'), keep = val('sTrip'), t = tr.find(x => x.id === keep);
         const nuevo = t && tripCubre(t, f) ? keep : ((tripDeFecha(tr, f) || {}).id || (v.id ? keep : ''));
@@ -1031,6 +1059,15 @@
     });
     serviceForm.existing = existing;
   }
+  // ¿ya hay una orden del mismo cliente y equipo esa fecha o en la semana anterior sin terminar?
+  async function ordenParecida(f) {
+    if (!f.cliente || !f.fecha) return null;
+    const ns = x => simp(x).replace(/ /g, ''), desde = U.addDays(f.fecha, -7);
+    return (await DB.all('services')).filter(x => x.id !== f.id && mismoCliente(x.cliente, f.cliente) &&
+      (f.serie && x.serie ? ns(x.serie) === ns(f.serie) : (!f.modelo || !x.modelo || ns(x.modelo) === ns(f.modelo))) &&
+      (x.fecha === f.fecha || (x.fecha >= desde && x.fecha <= f.fecha && U.estadoDe(x) !== 'Resuelto')))
+      .sort((a, b) => b.fecha.localeCompare(a.fecha))[0] || null;
+  }
   async function saveService(id, opt = {}) {
     const v = (id && await DB.get('services', id)) || { id: DB.id(), created: Date.now() };
     const est = document.querySelector('#sEst .on'), tr = document.querySelector('#sTras .on');
@@ -1041,6 +1078,10 @@
       observaciones: val('sObs'), estado, solucion: estado === 'Resuelto' ? 'SI' : 'NO', piezas: val('sPie'), etiquetas: val('sEtq'),
       tiempoTrabajo: val('sTT'), tiempoViaje: traslado === 'Asistencia virtual' ? '' : val('sTV') });
     if (!v.fecha) return toast('Poné la fecha');
+    if (!id) {
+      const d = await ordenParecida(v);
+      if (d && !ask(`Ya tenés una orden de ${d.cliente}${d.modelo || d.equipo ? ' · ' + (d.modelo || d.equipo) : ''} del ${U.ddmm(d.fecha)}${d.problema ? ' ("' + String(d.problema).slice(0, 50) + '")' : ''}.\n\nAceptar = guardar esta como orden NUEVA.\nCancelar = no guardar (abrí la otra desde el aviso amarillo y completala).`)) return;
+    }
     const quiere = document.getElementById('sBase').checked;
     const conSol = v.tareas || estado !== 'Resuelto'; // un problema pendiente se puede mandar sin solución
     if (quiere && (!v.problema || !conSol)) {
@@ -1107,7 +1148,7 @@
   }
   async function problemItems() {
     const out = new Map();
-    for (const h of S.hist) if (h.problema) out.set(h.id, Object.assign({ src: 'hist', marca: h.proveedor }, h));
+    for (const h of S.hist) if (h.problema && !anulada(h)) out.set(h.id, Object.assign({ src: 'hist', marca: h.proveedor }, h));
     for (const v of await DB.all('services')) if (v.problema) out.set(v.id, Object.assign({}, v, { src: 'service', estado: U.estadoDe(v) }));
     for (const p of await DB.all('problemas')) out.set(p.id, Object.assign({}, p, { src: 'problema' }));
     return [...out.values()].sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''));
@@ -1381,7 +1422,7 @@
       <button class="btn" data-act="importViajes">🧳 Importar viajes de service (2025–2026)</button>` : ''}</div></div>`;
     h += `<h2>Copia de seguridad</h2><div class="card"><div class="mute small">Todo se guarda en este celu. Además de Drive, podés bajar una copia de tus datos (sin fotos) o restaurarla en otro celu.</div>
       <div class="btns two"><button class="btn" data-act="exportJson">⬇️ Exportar datos</button><button class="btn" data-act="importJson">⬆️ Restaurar</button></div></div>
-      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v18 · funciona sin internet</div>`;
+      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v19 · funciona sin internet</div>`;
     return h;
   }
   async function importViajes() {
@@ -1414,7 +1455,7 @@
     if (!S.cfg.driveToken) { S.cfg.driveToken = Array.from(crypto.getRandomValues(new Uint8Array(12))).map(b => b.toString(16).padStart(2, '0')).join(''); saveCfg(); }
     const code = Drive.scriptCode(S.cfg.driveToken, S.cfg.driveRoot);
     openSheet('Configurar Google Drive', `
-      ${Drive.configured(S.cfg) ? `<div class="banner ok"><b>¿Ya lo tenías configurado?</b> Para leer los remitos, importar los viajes y ver los equipos de cada cliente hay que actualizar el script (versión 7) una vez:
+      ${Drive.configured(S.cfg) ? `<div class="banner ok"><b>¿Ya lo tenías configurado?</b> Para leer los remitos, importar los viajes y ver los equipos de cada cliente hay que actualizar el script (versión 8) una vez:
         <ol style="padding-left:20px;margin:6px 0">
           <li>Entrá a <b>script.google.com</b> y abrí tu proyecto de Pharmapp.</li>
           <li>Borrá todo el código, pegá el de abajo (botón Copiar) y guardá 💾.</li>
@@ -1422,7 +1463,7 @@
           <li>Dar el permiso de mail: arriba, al lado de ▶ Ejecutar, elegí la función <b>probarMail</b> y tocá <b>▶ Ejecutar</b> → <b>Revisar permisos</b> → tu cuenta → (si dice "Google no verificó esta app": Configuración avanzada → Ir a …) → <b>Permitir</b>. Te llega un mail de prueba a tu casilla.</li>
           <li>Dar el permiso de BASE COMUN: elegí la función <b>probarBase</b> y tocá <b>▶ Ejecutar</b> → aceptá los permisos igual que antes. Crea la planilla HISTORIAL DE SERVICES si no existe.</li>
           <li>Dar el permiso para leer remitos: elegí la función <b>probarOcr</b> y tocá <b>▶ Ejecutar</b> → aceptá los permisos. En el registro tiene que decir "Lectura de remitos OK".</li></ol>
-        Si ya tenías la versión 6, alcanza con los pasos 1, 2 y 3. Después, en Más → BASE COMUN tocá "Actualizar lista de equipos".
+        Si ya tenías la versión 6 o 7, alcanza con los pasos 1, 2 y 3. Después, en Más → BASE COMUN tocá "Actualizar lista de equipos".
         La URL no cambia, no hay que tocar nada más acá.</div>` : ''}
       <div class="mute">Se hace una sola vez, mejor desde la compu:</div>
       <ol style="padding-left:20px;margin:8px 0">
@@ -1626,7 +1667,10 @@
       window.open(`https://wa.me/${tel}?text=${encodeURIComponent(yazTexto(v))}`, '_blank', 'noopener');
       v.avisoYaz = U.today(); await DB.put('services', v); closeSheet(); toast('Listo ✓ Quedó anotado que le avisaste'); render();
     },
-    delService: async el => { if (!ask('¿Borrar esta orden de service?')) return; await DB.del('services', el.dataset.id); for (const p of (await photosOf(el.dataset.id)).concat(await photosOf('rem:' + el.dataset.id))) if (!p.synced) await DB.del('photos', p.id); closeSheet(); render(); },
+    delService: async el => {
+      const v = await DB.get('services', el.dataset.id); const enBase = v && (v.baseAt || v.baseSig);
+      if (!ask(enBase ? '¿Borrar esta orden de service?\n\nYa estaba en BASE COMUN: su fila del HISTORIAL queda marcada como "Anulada" y deja de aparecer en Problemas.' : '¿Borrar esta orden de service?')) return;
+      await DB.del('services', el.dataset.id); if (enBase) await anularEnBase(el.dataset.id, 'orden borrada'); for (const p of (await photosOf(el.dataset.id)).concat(await photosOf('rem:' + el.dataset.id))) if (!p.synced) await DB.del('photos', p.id); closeSheet(); render(); },
     addPhoto: async el => { const got = await pickPhotos(!!el.dataset.cam); (el.dataset.r ? pendingRemitos : pendingPhotos).push(...got); refreshThumbs(el.dataset.r); },
     delPend: el => { (el.dataset.r ? pendingRemitos : pendingPhotos).splice(Number(el.dataset.i), 1); refreshThumbs(el.dataset.r); },
     delPhoto: async el => { if (!ask('¿Quitar esta foto? (si ya se subió, en Drive queda)')) return; await DB.del('photos', el.dataset.id); refreshThumbs(el.dataset.r); },
@@ -1650,7 +1694,10 @@
       problemaForm(p, src);
     },
     saveProblema: el => saveProblema(el.dataset.id, el.dataset.src),
-    delProblema: async el => { if (!ask('¿Borrar este problema del celu? (si ya se mandó, en BASE COMUN queda)')) return; await DB.del('problemas', el.dataset.id); closeSheet(); render(); },
+    delProblema: async el => {
+      const p = await DB.get('problemas', el.dataset.id); const enBase = p && (p.baseAt || p.baseSig);
+      if (!ask(enBase ? '¿Borrar este problema?\n\nYa estaba en BASE COMUN: su fila del HISTORIAL queda marcada como "Anulada".' : '¿Borrar este problema del celu?')) return;
+      await DB.del('problemas', el.dataset.id); if (enBase) await anularEnBase(el.dataset.id, 'problema borrado'); closeSheet(); render(); },
     pFiltro: el => { S.pFiltro = el.dataset.v; render(); },
     histNow: async () => { if (!navigator.onLine) return toast('Sin internet'); toast('Actualizando…'); await refreshHist(true); render(); },
     remLeer: async () => {

@@ -7,7 +7,7 @@ const Drive = (() => {
   const emit = () => listeners.forEach(f => f(state));
 
   function scriptCode(token, root) {
-    return `// Pharmapp – respaldo en Google Drive, envío por mail y registro de services y problemas en BASE COMUN (versión 7).
+    return `// Pharmapp – respaldo en Google Drive, envío por mail y registro de services y problemas en BASE COMUN (versión 8).
 // Pegá este código en script.google.com
 const TOKEN = '${token}';
 const ROOT = '${root || 'Pharmapp'}';
@@ -20,13 +20,14 @@ function doPost(e) {
   try {
     const req = JSON.parse(e.postData.contents);
     if (req.token !== TOKEN) return out({ ok: false, error: 'token' });
-    if (req.action === 'ping') return out({ ok: true, v: 7 });
+    if (req.action === 'ping') return out({ ok: true, v: 8 });
     if (req.action === 'ocr') return out({ ok: true, texto: ocrTexto(req.fileId ? DriveApp.getFileById(req.fileId).getBlob() : Utilities.newBlob(Utilities.base64Decode(req.data), req.mime || 'image/jpeg', 'remito.jpg')) });
     if (req.action === 'viajes') return out(Object.assign({ ok: true }, leerViajes(req.baseId)));
     if (req.action === 'equipos') return out(Object.assign({ ok: true }, leerResumen(req.baseId, 'Equipos en clientes (para Pharmapp).json')));
     if (req.action === 'historial') return out({ ok: true, filas: leerHistorial(req.baseId) });
     if (req.action === 'indice') return out({ ok: true, equipos: leerIndice(req.baseId) });
     if (req.action === 'registro') return out(Object.assign({ ok: true }, registrarService(req.baseId, req.s)));
+    if (req.action === 'anular') return out(Object.assign({ ok: true }, anularService(req.baseId, req.id, req.motivo)));
     if (req.action === 'mail') {
       const att = Utilities.newBlob(Utilities.base64Decode(req.data), req.mime, req.name);
       MailApp.sendEmail({ to: req.to, subject: req.subject, body: req.body, attachments: [att] });
@@ -225,6 +226,18 @@ function registrarService(baseId, s) {
   return { nota: nota, fila: fila, indice: indice, notaError: notaError };
 }
 
+// orden o problema borrado en Pharmapp: su fila del HISTORIAL queda como "Anulada" (nunca se borra)
+function anularService(baseId, id, motivo) {
+  const sh = SpreadsheetApp.open(historial(carpetaBase(baseId))).getSheets()[0];
+  const ids = sh.getRange(1, 1, Math.max(1, sh.getLastRow()), 1).getValues().map(r => String(r[0]));
+  const fila = ids.indexOf(String(id)) + 1;
+  if (fila < 2) return { fila: 0 };
+  const ahora = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm');
+  sh.getRange(fila, 18).setValue('Anulada');
+  sh.getRange(fila, 22).setValue(ahora + ' anulada desde Pharmapp' + (motivo ? ': ' + motivo : ''));
+  return { fila: fila };
+}
+
 function getFolder(path) {
   let f = DriveApp.getRootFolder();
   path.split('/').filter(String).forEach(function (p) {
@@ -275,7 +288,7 @@ function out(o) {
   }
 
   const configured = cfg => !!(cfg && cfg.driveUrl && cfg.driveToken);
-  const viejo = e => /accion/.test(e.message) ? new Error('Hay que actualizar el script de Drive (versión 7) en Más → Ver configuración.') : e;
+  const viejo = e => /accion/.test(e.message) ? new Error('Hay que actualizar el script de Drive (versión 8) en Más → Ver configuración.') : e;
   const baseId = cfg => { const m = String(cfg.baseComun || '').match(/[-\w]{25,}/); return m ? m[0] : ''; };
   async function indice(cfg) { try { return (await call(cfg, { action: 'indice', baseId: baseId(cfg) })).equipos || []; } catch (e) { throw viejo(e); } }
   async function historialRemoto(cfg) { try { return (await call(cfg, { action: 'historial', baseId: baseId(cfg) })).filas || []; } catch (e) { throw viejo(e); } }
@@ -290,6 +303,7 @@ function out(o) {
     }
   }
   async function registro(cfg, s) { try { return await call(cfg, { action: 'registro', baseId: baseId(cfg), s }); } catch (e) { throw viejo(e); } }
+  async function anular(cfg, id, motivo) { try { return await call(cfg, { action: 'anular', baseId: baseId(cfg), id, motivo }); } catch (e) { throw viejo(e); } }
 
   // describe(photo) -> { folder, name } lo resuelve la app según a qué pertenece la foto
   async function sync(cfg, describe, backupData) {
@@ -321,5 +335,5 @@ function out(o) {
     }
   }
 
-  return { scriptCode, upload, sendMail, call, sync, configured, indice, registro, viajes, equipos, ocr, historial: historialRemoto, onChange: f => { listeners.add(f); f(state); }, state: () => state };
+  return { scriptCode, upload, sendMail, call, sync, configured, indice, registro, anular, viajes, equipos, ocr, historial: historialRemoto, onChange: f => { listeners.add(f); f(state); }, state: () => state };
 })();
