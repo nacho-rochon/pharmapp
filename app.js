@@ -531,31 +531,47 @@
   // y le resta los gastos con la VISA que vinieron después, tengan viaje o no.
   const FIN_DIA = 9e15;
   const despues = (e, a) => e.fecha > a.fecha || (e.fecha === a.fecha && (e.created || 0) > a.ts);
-  async function visaEstado() {
+  const kx = e => e.fecha + String(e.created || 0).padStart(15, '0');
+  // ¿el gasto e viene después del saldo anotado A (y por lo tanto se le resta)?
+  const cuentaDesde = (A, e) => A.tipo === 'ida' && e.tripId === A.trip.id ? true : A.tipo === 'vuelta' && e.tripId === A.trip.id ? false : despues(e, A);
+  // todos los saldos anotados (al salir, al volver, correcciones a mano), del más viejo al más nuevo
+  async function visaAnclas() {
     const tr = (await DB.all('trips')).filter(t => !t.importado);
-    const ex = (await DB.all('expenses')).filter(e => e.medio === 'visa' && Number(e.monto));
     const aj = ((await DB.get('settings', 'visaAjustes')) || {}).value || [];
     const anc = [];
     for (const t of tr) {
-      if (t.saldoIda != null && t.desde) anc.push({ tipo: 'ida', trip: t, fecha: t.desde, ts: t.saldoIdaTs || 0, saldo: t.saldoIda, txt: `saldo al salir a ${t.localidad || t.motivo || 'viaje'} (${U.ddmm(t.desde)})` });
-      if (t.saldoVuelta != null && t.estado === 'cerrado') anc.push({ tipo: 'vuelta', trip: t, fecha: t.hasta || t.desde, ts: t.saldoVueltaTs || FIN_DIA, saldo: t.saldoVuelta, txt: `saldo al volver de ${t.localidad || t.motivo || 'viaje'} (${U.ddmm(t.hasta || t.desde)})` });
+      if (t.saldoIda != null && t.saldoIda !== '' && t.desde) anc.push({ tipo: 'ida', trip: t, fecha: t.desde, ts: t.saldoIdaTs || 0, saldo: Number(t.saldoIda), txt: `saldo al salir a ${t.localidad || t.motivo || 'viaje'} (${U.ddmm(t.desde)})` });
+      if (t.saldoVuelta != null && t.saldoVuelta !== '' && t.estado === 'cerrado') anc.push({ tipo: 'vuelta', trip: t, fecha: t.hasta || t.desde, ts: t.saldoVueltaTs || FIN_DIA, saldo: Number(t.saldoVuelta), txt: `saldo al volver de ${t.localidad || t.motivo || 'viaje'} (${U.ddmm(t.hasta || t.desde)})` });
     }
-    for (const a of aj) anc.push({ tipo: 'ajuste', fecha: a.fecha, ts: a.ts, saldo: a.saldo, txt: `saldo corregido a mano (${U.ddmm(a.fecha)})${a.nota ? ' · ' + a.nota : ''}` });
-    if (!anc.length) return null;
-    anc.sort((a, b) => a.fecha.localeCompare(b.fecha) || a.ts - b.ts);
-    const A = anc[anc.length - 1];
-    const cuenta = e => A.tipo === 'ida' && e.tripId === A.trip.id ? true : A.tipo === 'vuelta' && e.tripId === A.trip.id ? false : despues(e, A);
-    const deb = ex.filter(cuenta).sort((a, b) => (a.fecha + String(a.created || 0).padStart(15, '0')).localeCompare(b.fecha + String(b.created || 0).padStart(15, '0')));
+    for (const a of aj) anc.push({ tipo: 'ajuste', fecha: a.fecha, ts: a.ts, saldo: Number(a.saldo), txt: `saldo corregido a mano (${U.ddmm(a.fecha)})${a.nota ? ' · ' + a.nota : ''}` });
+    return anc.sort((a, b) => a.fecha.localeCompare(b.fecha) || a.ts - b.ts);
+  }
+  const visaGastos = async () => (await DB.all('expenses')).filter(e => e.medio === 'visa' && Number(e.monto)).sort((a, b) => kx(a).localeCompare(kx(b)));
+  const r2 = n => Math.round(n * 100) / 100;
+  async function visaEstado() {
+    const anc = await visaAnclas(); if (!anc.length) return null;
+    const A = anc[anc.length - 1], deb = (await visaGastos()).filter(e => cuentaDesde(A, e));
     const gastado = deb.reduce((x, e) => x + Number(e.monto), 0);
-    return { A, deb, gastado, saldo: Math.round((A.saldo - gastado) * 100) / 100 };
+    return { A, deb, gastado, saldo: r2(A.saldo - gastado) };
+  }
+  // saldo de la VISA justo antes del gasto x, sea cual sea su fecha:
+  // parte del último saldo anotado antes de x y resta lo gastado en el medio;
+  // si no hay ninguno antes, lo calcula hacia atrás desde el primer saldo anotado después (sumando lo gastado en el medio).
+  async function visaSaldoAntes(x) {
+    const anc = await visaAnclas(), ex = await visaGastos();
+    const prev = anc.filter(A => cuentaDesde(A, x));
+    if (prev.length) {
+      const A = prev[prev.length - 1], deb = ex.filter(e => cuentaDesde(A, e) && kx(e) < kx(x));
+      return { A, saldo: r2(A.saldo - deb.reduce((s, e) => s + Number(e.monto), 0)) };
+    }
+    const N = anc.find(A => !cuentaDesde(A, x)); if (!N) return null;
+    const deb = ex.filter(e => !cuentaDesde(N, e) && kx(e) >= kx(x));
+    return { A: N, atras: true, saldo: r2(N.saldo + deb.reduce((s, e) => s + Number(e.monto), 0)) };
   }
   // saldo justo antes de un grupo de gastos (para la rendición de gastos sin viaje con VISA)
   async function visaAntesDe(list) {
-    const st = await visaEstado(); if (!st) return null;
-    const ids = new Set(list.map(e => e.id));
-    if (!list.every(e => st.deb.some(d => d.id === e.id))) return null; // el saldo de partida es posterior a estos gastos
-    const first = st.deb.findIndex(d => ids.has(d.id));
-    return Math.round((st.A.saldo - st.deb.slice(0, first).reduce((x, e) => x + Number(e.monto), 0)) * 100) / 100;
+    const x = list.slice().sort((a, b) => kx(a).localeCompare(kx(b)))[0];
+    const r = x && await visaSaldoAntes(x); return r ? r.saldo : null;
   }
   // gastos VISA de otros viajes o sin viaje hechos mientras este viaje estaba en curso
   async function visaAjenos(t) {
@@ -578,9 +594,10 @@
     return { desde: partida.txt, fechaPartida: partida.fecha, saldoPartida: partida.saldo, rows };
   }
   async function detalleLocal(list) {
-    const st = await visaEstado(); if (!st) return null;
-    if (!list.every(e => st.deb.some(d => d.id === e.id))) return null;
-    return visaDetalle(st.A, st.deb, list);
+    const L = list.slice().sort((a, b) => kx(a).localeCompare(kx(b))), r = L.length && await visaSaldoAntes(L[0]); if (!r) return null;
+    const ini = kx(L[0]), fin = kx(L[L.length - 1]);
+    const deb = (await visaGastos()).filter(e => kx(e) >= ini && kx(e) <= fin);
+    return visaDetalle({ saldo: r.saldo, fecha: L[0].fecha, txt: r.atras ? `saldo antes del ${U.ddmm(L[0].fecha)}, calculado hacia atrás desde el ${r.A.txt}` : `saldo antes del ${U.ddmm(L[0].fecha)} (desde el ${r.A.txt})` }, deb, L);
   }
   async function detalleTrip(t, ex) {
     if (t.saldoIda == null) return null;
@@ -721,10 +738,11 @@
         const first = det && det.rows.find(r => r.enEsta);
         const tt = completo ? t : Object.assign({}, t, { saldoIda: first ? first.antes : t.saldoIda, saldoVuelta: null, motivo: (t.motivo || '') + ' (parcial)' });
         const r = await XL.buildRendicion({ trip: Object.assign({}, tt, { presentacion: U.today() }), expenses: m.map(e => Object.assign({}, e, { medio })), medio, cfg: S.cfg, detalle: det });
-        files.push({ r, carpeta: U.safe(`${t.desde} ${t.localidad || ''} - ${t.motivo || 'viaje'}`), ids: m.map(e => e.id), tid, medio });
+        files.push({ r, carpeta: U.safe(`${t.desde} ${t.localidad || ''} - ${t.motivo || 'viaje'}`), ids: m.map(e => e.id), tid, medio, sinSaldo: medio === 'visa' && (tt.saldoIda == null || tt.saldoIda === '') ? tripName(t) : '' });
       } else {
-        const r = await XL.buildRendicion({ trip: tripLocal(m, medio === 'visa' ? await visaAntesDe(m) : null), expenses: m.map(e => Object.assign({}, e, { medio })), medio, cfg: S.cfg, detalle: medio === 'visa' ? await detalleLocal(m) : null });
-        files.push({ r, carpeta: 'Gastos sin viaje', ids: m.map(e => e.id), tid: '', medio });
+        const sal = medio === 'visa' ? await visaAntesDe(m) : null;
+        const r = await XL.buildRendicion({ trip: tripLocal(m, sal), expenses: m.map(e => Object.assign({}, e, { medio })), medio, cfg: S.cfg, detalle: medio === 'visa' ? await detalleLocal(m) : null });
+        files.push({ r, carpeta: 'Gastos sin viaje', ids: m.map(e => e.id), tid: '', medio, sinSaldo: medio === 'visa' && sal == null ? 'gastos sin viaje' : '' });
       }
     }
     return files;
@@ -736,6 +754,8 @@
     const list = []; for (const id of ids) { const e = await DB.get('expenses', id); if (e) list.push(e); }
     const files = await armarRendicion(list);
     if (!files.length) return toast('No se pudo armar ninguna planilla');
+    const faltan = files.filter(x => x.sinSaldo).map(x => x.sinSaldo);
+    if (faltan.length && !ask(`⚠️ No hay ningún saldo de la VISA anotado para calcular el "saldo antes" (E31) de: ${faltan.join(', ')}.\n\nAnotá el saldo en Gastos → Corregir saldo (o en el viaje) y volvé a armarla.\n\n¿Querés armarla igual con E31 vacío?`)) return;
     const rs = await rendiciones(), n = (rs.length ? rs[0].n : 0) + 1, f = list.map(e => e.fecha).sort();
     const nombre = U.safe(`Rendicion ${n} - ${U.ddmm(f[0]).replace('/', '-')} al ${U.ddmm(f[f.length - 1]).replace('/', '-')}`);
     let blob, filename;
@@ -1578,7 +1598,7 @@
       <button class="btn" data-act="importViajes">🧳 Importar viajes de service (2025–2026)</button>` : ''}</div></div>`;
     h += `<h2>Copia de seguridad</h2><div class="card"><div class="mute small">Todo se guarda en este celu. Además de Drive, podés bajar una copia de tus datos (sin fotos) o restaurarla en otro celu.</div>
       <div class="btns two"><button class="btn" data-act="exportJson">⬇️ Exportar datos</button><button class="btn" data-act="importJson">⬆️ Restaurar</button></div></div>
-      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v23 · funciona sin internet</div>`;
+      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v24 · funciona sin internet</div>`;
     return h;
   }
   async function importViajes() {
