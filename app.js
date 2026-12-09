@@ -718,6 +718,15 @@
   // campos que, si cambian, se vuelven a mandar (en NOTAS queda una entrada nueva de "actualización")
   const BASE_KEYS = ['fecha', 'cliente', 'localidad', 'marca', 'modelo', 'serie', 'tipo', 'codigoError', 'problema', 'causa', 'tareas', 'piezas', 'estado', 'etiquetas', 'tiempoTrabajo', 'traslado'];
   const baseSig = v => JSON.stringify(BASE_KEYS.map(k => v[k] || ''));
+  // qué cambió desde lo último que se mandó a BASE COMUN (para "Modificación N" en NOTAS)
+  const BASE_LBL = { fecha: 'Fecha', cliente: 'Cliente', localidad: 'Localidad', marca: 'Marca', modelo: 'Modelo', serie: 'N° de serie', tipo: 'Tipo', codigoError: 'Código de error',
+    problema: 'Síntoma', causa: 'Causa', tareas: 'Solución', piezas: 'Repuestos', estado: 'Estado', etiquetas: 'Etiquetas', tiempoTrabajo: 'Tiempo de trabajo', traslado: 'Traslado' };
+  function cambiosBase(v) {
+    let prev; try { prev = JSON.parse(v.baseSig || 'null'); } catch (e) { prev = null; }
+    if (!Array.isArray(prev)) return [];
+    const now = JSON.parse(baseSig(v));
+    return BASE_KEYS.map((k, i) => ({ campo: BASE_LBL[k] || k, antes: String(prev[i] || ''), ahora: String(now[i] || '') })).filter(c => c.antes !== c.ahora);
+  }
   const baseIcon = v => v.baseOff ? '' : v.basePend ? '⏳📚' : v.baseAt ? '📚' : '';
   const norm = x => String(x || '').trim().toLowerCase();
   // busca en el INDICE DE EQUIPOS por modelo o alias → nombres oficiales
@@ -916,7 +925,8 @@
         const payload = { id: v.id, fecha: v.fecha, tecnico: S.cfg.empleado || '', sucursal: S.cfg.sucursal || '', cliente: v.cliente || '', localidad: v.localidad || '',
           proveedor: of ? of.proveedor : (v.marca || ''), modelo: of ? of.modelo : (v.modelo || ''), serie: v.serie || '', tipo: v.tipo || (v._store === 'problemas' ? 'Problema reportado' : ''), codigoError: v.codigoError || '', problema: v.problema || '',
           causa: v.causa || '', tareas: v.tareas || '', piezas: v.piezas || '', tiempoTrabajo: v.tiempoTrabajo || '', traslado: v.traslado || '',
-          estado: U.estadoDe(v), etiquetas: v.etiquetas || '', observaciones: v.observaciones || '', anotar: true, actualizacion: !!v.baseNota };
+          estado: U.estadoDe(v), etiquetas: v.etiquetas || '', observaciones: v.observaciones || '', anotar: true, actualizacion: !!v.baseNota,
+          cambios: cambiosBase(v) };
         const r = await Drive.registro(S.cfg, payload);
         const cur = await DB.get(v._store, v.id); if (!cur) continue;
         if (baseSig(cur) === v.baseSigPend) cur.basePend = false; // si la editaste mientras subía, queda para la próxima
@@ -1200,7 +1210,8 @@
       <label>Etiquetas</label><input id="pEtq" value="${E(p.etiquetas || '')}" placeholder="#E14 #fluidica">
       ${p.nota || p.baseNota ? `<div class="mute small" style="margin-top:8px">📚 <a href="${E(p.nota || p.baseNota)}" target="_blank" rel="noopener">Ver notas del equipo</a></div>` : ''}
       <div class="btns"><button class="btn pri big" data-act="saveProblema" data-id="${E(p.id || '')}" data-src="${src || ''}">${p.id ? 'Guardar cambios' : 'Guardar problema'}</button>
-      ${src === 'problema' ? `<button class="btn bad" data-act="delProblema" data-id="${E(p.id)}">Borrar del celu</button>` : ''}</div>`, box => {
+      ${src === 'problema' ? `<button class="btn bad" data-act="delProblema" data-id="${E(p.id)}">Borrar</button>` : ''}
+      ${src === 'hist' ? `<button class="btn bad" data-act="anularHist" data-id="${E(p.id)}">Anular (repetido o cargado por error)</button>` : ''}</div>`, box => {
       clientPicker(box, 'pCli', { loc: 'pLoc' });
       box.querySelector('#pCli').addEventListener('change', e => { const o = opts.find(x => x.nombre === e.target.value); if (o && !val('pLoc')) box.querySelector('#pLoc').value = o.localidad; }, true);
       wireEquipos(box, { sel: 'pEqSel', hint: 'pEqHint', cli: 'pCli', loc: 'pLoc', marca: 'pMarca', modelo: 'pModelo', serie: 'pSerie' });
@@ -1422,7 +1433,7 @@
       <button class="btn" data-act="importViajes">🧳 Importar viajes de service (2025–2026)</button>` : ''}</div></div>`;
     h += `<h2>Copia de seguridad</h2><div class="card"><div class="mute small">Todo se guarda en este celu. Además de Drive, podés bajar una copia de tus datos (sin fotos) o restaurarla en otro celu.</div>
       <div class="btns two"><button class="btn" data-act="exportJson">⬇️ Exportar datos</button><button class="btn" data-act="importJson">⬆️ Restaurar</button></div></div>
-      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v19 · funciona sin internet</div>`;
+      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v20 · funciona sin internet</div>`;
     return h;
   }
   async function importViajes() {
@@ -1455,7 +1466,7 @@
     if (!S.cfg.driveToken) { S.cfg.driveToken = Array.from(crypto.getRandomValues(new Uint8Array(12))).map(b => b.toString(16).padStart(2, '0')).join(''); saveCfg(); }
     const code = Drive.scriptCode(S.cfg.driveToken, S.cfg.driveRoot);
     openSheet('Configurar Google Drive', `
-      ${Drive.configured(S.cfg) ? `<div class="banner ok"><b>¿Ya lo tenías configurado?</b> Para leer los remitos, importar los viajes y ver los equipos de cada cliente hay que actualizar el script (versión 8) una vez:
+      ${Drive.configured(S.cfg) ? `<div class="banner ok"><b>¿Ya lo tenías configurado?</b> Para leer los remitos, importar los viajes y ver los equipos de cada cliente hay que actualizar el script (versión 9) una vez:
         <ol style="padding-left:20px;margin:6px 0">
           <li>Entrá a <b>script.google.com</b> y abrí tu proyecto de Pharmapp.</li>
           <li>Borrá todo el código, pegá el de abajo (botón Copiar) y guardá 💾.</li>
@@ -1463,7 +1474,7 @@
           <li>Dar el permiso de mail: arriba, al lado de ▶ Ejecutar, elegí la función <b>probarMail</b> y tocá <b>▶ Ejecutar</b> → <b>Revisar permisos</b> → tu cuenta → (si dice "Google no verificó esta app": Configuración avanzada → Ir a …) → <b>Permitir</b>. Te llega un mail de prueba a tu casilla.</li>
           <li>Dar el permiso de BASE COMUN: elegí la función <b>probarBase</b> y tocá <b>▶ Ejecutar</b> → aceptá los permisos igual que antes. Crea la planilla HISTORIAL DE SERVICES si no existe.</li>
           <li>Dar el permiso para leer remitos: elegí la función <b>probarOcr</b> y tocá <b>▶ Ejecutar</b> → aceptá los permisos. En el registro tiene que decir "Lectura de remitos OK".</li></ol>
-        Si ya tenías la versión 6 o 7, alcanza con los pasos 1, 2 y 3. Después, en Más → BASE COMUN tocá "Actualizar lista de equipos".
+        Si ya tenías la versión 6, 7 u 8, alcanza con los pasos 1, 2 y 3. Después, en Más → BASE COMUN tocá "Actualizar lista de equipos".
         La URL no cambia, no hay que tocar nada más acá.</div>` : ''}
       <div class="mute">Se hace una sola vez, mejor desde la compu:</div>
       <ol style="padding-left:20px;margin:8px 0">
@@ -1694,6 +1705,10 @@
       problemaForm(p, src);
     },
     saveProblema: el => saveProblema(el.dataset.id, el.dataset.src),
+    anularHist: async el => {
+      if (!ask('¿Anular esta fila de BASE COMUN?\n\nNo se borra: queda marcada como "Anulada" en el HISTORIAL y deja de aparecer en Problemas.')) return;
+      await anularEnBase(el.dataset.id, 'anulada desde Problemas'); closeSheet(); render(); toast('Anulada ✓ (se manda a Drive cuando haya internet)', 3500);
+    },
     delProblema: async el => {
       const p = await DB.get('problemas', el.dataset.id); const enBase = p && (p.baseAt || p.baseSig);
       if (!ask(enBase ? '¿Borrar este problema?\n\nYa estaba en BASE COMUN: su fila del HISTORIAL queda marcada como "Anulada".' : '¿Borrar este problema del celu?')) return;

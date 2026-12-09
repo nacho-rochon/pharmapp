@@ -7,7 +7,7 @@ const Drive = (() => {
   const emit = () => listeners.forEach(f => f(state));
 
   function scriptCode(token, root) {
-    return `// Pharmapp – respaldo en Google Drive, envío por mail y registro de services y problemas en BASE COMUN (versión 8).
+    return `// Pharmapp – respaldo en Google Drive, envío por mail y registro de services y problemas en BASE COMUN (versión 9).
 // Pegá este código en script.google.com
 const TOKEN = '${token}';
 const ROOT = '${root || 'Pharmapp'}';
@@ -20,7 +20,7 @@ function doPost(e) {
   try {
     const req = JSON.parse(e.postData.contents);
     if (req.token !== TOKEN) return out({ ok: false, error: 'token' });
-    if (req.action === 'ping') return out({ ok: true, v: 8 });
+    if (req.action === 'ping') return out({ ok: true, v: 9 });
     if (req.action === 'ocr') return out({ ok: true, texto: ocrTexto(req.fileId ? DriveApp.getFileById(req.fileId).getBlob() : Utilities.newBlob(Utilities.base64Decode(req.data), req.mime || 'image/jpeg', 'remito.jpg')) });
     if (req.action === 'viajes') return out(Object.assign({ ok: true }, leerViajes(req.baseId)));
     if (req.action === 'equipos') return out(Object.assign({ ok: true }, leerResumen(req.baseId, 'Equipos en clientes (para Pharmapp).json')));
@@ -185,6 +185,7 @@ function anotar(base, s) {
   }
   doc = DocumentApp.openById(f.getId());
   const body = doc.getBody();
+  if (s.actualizacion && modificar(body, s)) { doc.saveAndClose(); return f.getUrl(); }
   let i = 0; // después del título y la línea de presentación
   while (i < body.getNumChildren() && i < 2 && body.getChild(i).getType() === DocumentApp.ElementType.PARAGRAPH &&
     body.getChild(i).asParagraph().getHeading() !== DocumentApp.ParagraphHeading.HEADING2) i++;
@@ -203,6 +204,28 @@ function anotar(base, s) {
   body.insertParagraph(i + 1 + lineas.length, '');
   doc.saveAndClose();
   return f.getUrl();
+}
+// corrección de un service ya anotado: no se pisa nada; se agrega "Modificación N (fecha): qué cambió" al final de su entrada
+function modificar(body, s) {
+  const n = body.getNumChildren(), marca = 'ID ' + s.id + ')';
+  let ini = -1;
+  for (let k = 0; k < n; k++) {
+    const c = body.getChild(k);
+    if (c.getType() === DocumentApp.ElementType.LIST_ITEM && c.asListItem().getText().indexOf(marca) >= 0 && c.asListItem().getText().indexOf('Fuente:') === 0) { ini = k; break; }
+  }
+  if (ini < 0) return false;
+  let fin = ini, mods = 0;
+  while (fin + 1 < n) {
+    const c = body.getChild(fin + 1);
+    if (c.getType() !== DocumentApp.ElementType.LIST_ITEM) break;
+    if (c.asListItem().getText().indexOf('Modificación ') === 0) mods++;
+    fin++;
+  }
+  const hoy = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  const qu = (s.cambios || []).map(function (c) { return c.campo + ': ' + (c.antes || '—') + ' → ' + (c.ahora || '—'); }).join('; ');
+  body.insertListItem(fin + 1, 'Modificación ' + (mods + 1) + ' (' + hoy + (s.tecnico ? ', ' + s.tecnico : '') + '): ' + (qu || 'sin cambios de datos'))
+    .setGlyphType(DocumentApp.GlyphType.BULLET);
+  return true;
 }
 function registrarService(baseId, s) {
   const base = carpetaBase(baseId);
@@ -288,7 +311,7 @@ function out(o) {
   }
 
   const configured = cfg => !!(cfg && cfg.driveUrl && cfg.driveToken);
-  const viejo = e => /accion/.test(e.message) ? new Error('Hay que actualizar el script de Drive (versión 8) en Más → Ver configuración.') : e;
+  const viejo = e => /accion/.test(e.message) ? new Error('Hay que actualizar el script de Drive (versión 9) en Más → Ver configuración.') : e;
   const baseId = cfg => { const m = String(cfg.baseComun || '').match(/[-\w]{25,}/); return m ? m[0] : ''; };
   async function indice(cfg) { try { return (await call(cfg, { action: 'indice', baseId: baseId(cfg) })).equipos || []; } catch (e) { throw viejo(e); } }
   async function historialRemoto(cfg) { try { return (await call(cfg, { action: 'historial', baseId: baseId(cfg) })).filas || []; } catch (e) { throw viejo(e); } }
