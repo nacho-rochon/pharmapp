@@ -395,11 +395,12 @@
     if (S.tripId) return viewTrip(S.tripId);
     const list = await trips();
     const ex = await DB.all('expenses');
-    let h = `<h2>Viajes y gastos</h2>
+    const st = await visaEstado(), sinR = ex.filter(e => !e.rendido);
+    let h = `<h2>Viajes</h2>
       <div class="banner warn">💳 Antes de salir: <b>anotá el saldo de la VISA</b> al crear el viaje.</div>
-      <div class="btns two"><button class="btn pri big" data-act="newTrip">➕ Nuevo viaje</button><button class="btn big" data-act="newExpense" data-trip="">💳 Gasto sin viaje</button></div>
-      ${await visaCard()}`;
-    const loc = ex.filter(e => !e.tripId).sort((a, b) => (b.fecha + b.created).localeCompare(a.fecha + a.created));
+      <div class="btns"><button class="btn pri big" data-act="newTrip">➕ Nuevo viaje</button></div>
+      <div class="card" data-act="goGastos" style="cursor:pointer"><div class="grow">💳 Saldo VISA: <b>${st ? U.money(st.saldo) : '—'}</b> · sin rendir: <b>${U.money(suma(sinR))}</b></div><div class="mute small">Gastos, saldo y rendiciones en la pestaña Gastos ›</div></div>`;
+    const loc = [];
     if (loc.length) {
       const pend = loc.filter(e => !e.rendido), rend = loc.filter(e => e.rendido);
       const li = e => `<li data-act="editExpense" data-id="${e.id}"><div class="grow"><div class="t">${E((U.CONCEPTOS.find(x => x[0] === e.concepto) || [, 'Otros'])[1])}${e.nota ? ' · ' + E(e.nota) : ''}</div><div class="s">${U.ddmm(e.fecha)} · ${e.medio === 'visa' ? 'VISA empresa' : 'Personal'}${e.rendido ? ' · ✅ rendido ' + U.ddmm(e.rendido) : ' · sin rendir'}</div></div><span class="amount">${U.money(e.monto)}</span></li>`;
@@ -473,19 +474,18 @@
       ${ajenos.length ? `<div class="mute small" style="margin-top:6px">El saldo esperado también descuenta ${ajenos.length} gasto(s) con la VISA fuera de este viaje: ${U.money(ajTot)}.</div>` : ''}
       ${t.saldoVuelta != null && esperado != null && Math.abs(t.saldoVuelta - esperado) > 0.5 ? `<div class="banner bad" style="margin:10px 0 0">No coincide: falta cargar ${U.money(esperado - t.saldoVuelta)} en gastos VISA (o sobra).</div>` : ''}</div>
       <div class="btns"><button class="btn pri big" data-act="newExpense" data-trip="${id}">📸 Agregar gasto / ticket</button></div>
-      ${t.rendido ? `<div class="banner ok">✅ Rendido${t.rendido.visa ? ' VISA ' + U.ddmm(t.rendido.visa) : ''}${t.rendido.personal ? ' · personal ' + U.ddmm(t.rendido.personal) : ''}. <a href="#" data-act="unrendTrip" data-id="${id}">desmarcar</a></div>` : ''}`;
+      ${ex.length ? (ex.every(e => e.rendido) ? '<div class="banner ok">✅ Todos los gastos del viaje están rendidos. Para volver a rendir alguno, abrilo y tocá "Desmarcar".</div>' : `<div class="banner warn">⏳ ${ex.filter(e => !e.rendido).length} gasto(s) del viaje sin rendir.</div>`) : ''}`;
     h += `<h3>Gastos (${ex.length})</h3><div class="card">${ex.length ? `<ul class="list">${ex.map(e => {
       const c = (U.CONCEPTOS.find(x => x[0] === e.concepto) || [, 'Otros'])[1];
       const ph = photos.filter(p => p.refId === e.id);
-      return `<li data-act="editExpense" data-id="${e.id}"><div class="grow"><div class="t">${E(c)} ${ph.length ? '📷' : ''}</div><div class="s">${U.ddmm(e.fecha)} · ${e.medio === 'visa' ? 'VISA empresa' : 'Personal'}${e.nota ? ' · ' + E(e.nota) : ''}</div></div><span class="amount">${U.money(e.monto)}</span></li>`;
+      return `<li data-act="editExpense" data-id="${e.id}"><div class="grow"><div class="t">${E(c)} ${ph.length ? '📷' : ''}</div><div class="s">${U.ddmm(e.fecha)} · ${e.medio === 'visa' ? 'VISA empresa' : 'Personal'}${e.nota ? ' · ' + E(e.nota) : ''} · ${e.rendido ? '✅ rendido ' + U.ddmm(e.rendido) : '⏳ sin rendir'}</div></div><span class="amount">${U.money(e.monto)}</span></li>`;
     }).join('')}</ul>` : '<div class="mute">Sin gastos todavía.</div>'}</div>`;
     h += `<h3>Órdenes de service del viaje</h3><div class="card">${svcs.length ? `<ul class="list">${svcs.map(v => `<li data-act="editService" data-id="${v.id}"><div class="grow"><div class="t">${E(v.cliente || '')} · ${E(v.equipo || '')}</div><div class="s">${U.ddmm(v.fecha)} · ${E(v.tipo || '')}</div></div>›</li>`).join('')}</ul>` : '<div class="mute">Ninguna todavía.</div>'}
       <div class="btns"><button class="btn" data-act="newService" data-trip="${id}">🛠️ Agregar hoja de service</button></div></div>`;
     h += `<h3>Al terminar el viaje</h3><div class="btns">
       ${t.estado !== 'cerrado' ? `<button class="btn ok big" data-act="finishTrip" data-id="${id}">🏁 Terminar viaje (anotar saldo al volver)</button>` : ''}
       <button class="btn" data-act="tripDays" data-id="${id}">📅 Cargar los días del viaje en la planilla de horas</button>
-      <button class="btn pri" data-act="xlsTrip" data-id="${id}" data-medio="visa">📊 Excel rendición VISA</button>
-      ${pers ? `<button class="btn pri" data-act="xlsTrip" data-id="${id}" data-medio="personal">📊 Excel gastos personales</button>` : ''}
+      ${ex.some(e => !e.rendido) ? `<button class="btn pri" data-act="rendirTrip" data-id="${id}">📊 Rendir los gastos de este viaje</button>` : ''}
       <button class="btn" data-act="zipTrip" data-id="${id}">🗂️ Carpeta del viaje con fotos (.zip)</button>
       ${t.estado === 'cerrado' ? `<button class="btn ghost" data-act="reopenTrip" data-id="${id}">Reabrir viaje</button>` : ''}
       <button class="btn bad" data-act="delTrip" data-id="${id}">Borrar viaje</button></div>`;
@@ -498,7 +498,7 @@
     const existing = e.id ? await photosOf(e.id) : [];
     pendingPhotos = [];
     openSheet(e.id ? 'Editar gasto' : (t ? 'Nuevo gasto' : 'Gasto sin viaje'), `
-      ${t ? '' : `<div class="banner ok">💳 Gasto sin viaje (ej: compra de un insumo en ${E(S.cfg.sucursal || 'Bahía Blanca')}). Lo podés rendir solo en el momento o junto con los demás a fin de mes.</div>`}
+      ${t ? '' : `<div class="banner ok">💳 Gasto sin viaje (ej: compra de un insumo en ${E(S.cfg.sucursal || 'Bahía Blanca')}). Lo rendís cuando quieras desde la pestaña Gastos.</div>`}
       <div class="btns two"><button class="btn pri" data-act="addPhoto" data-cam="1">📷 Sacar foto del ticket</button><button class="btn" data-act="addPhoto">🖼️ Galería</button></div>
       <div class="thumbs" id="thumbs">${thumbsHTML(existing, [])}</div>
       <label>Concepto</label><div class="chips" id="xConc">${U.CONCEPTOS.map(c => `<button class="chip ${c[0] === e.concepto ? 'on' : ''}" data-act="pickChip" data-v="${c[0]}">${c[1]}</button>`).join('')}</div>
@@ -506,9 +506,9 @@
       <label>Medio de pago</label><div class="seg" id="xMedio"><button data-act="pickSeg" data-v="visa" class="${e.medio === 'visa' ? 'on' : ''}">💳 VISA empresa</button><button data-act="pickSeg" data-v="personal" class="${e.medio !== 'visa' ? 'on' : ''}">👛 Personal</button></div>
       <label>Fecha</label><input type="date" id="xFecha" value="${E(e.fecha)}">
       <label>Nota (opcional)</label><input id="xNota" value="${E(e.nota || '')}" placeholder="Ej: YPF Azul">
-      ${!t && e.rendido ? `<label style="display:flex;gap:10px;align-items:center;color:var(--ink)"><input type="checkbox" id="xRend" style="width:22px;height:22px" checked> Ya rendido (${U.ddmm(e.rendido)})</label>` : ''}
+      ${e.rendido ? `<div class="banner ok" style="margin-top:12px">✅ Rendido el ${U.ddmmyy(e.rendido)}${e.rendicion ? ' (rendición N° ' + E(String(e.rendicion).replace('R-', '')) + ')' : ''}. <a href="#" data-act="desmarcarGasto" data-id="${e.id}">Desmarcar para volver a rendirlo</a></div>` : ''}
       <div class="btns"><button class="btn pri big" data-act="saveExpense" data-id="${e.id || ''}" data-trip="${t ? t.id : ''}">Guardar gasto</button>
-      ${!t ? `<button class="btn" data-act="saveExpense" data-id="${e.id || ''}" data-trip="" data-rendir="1">📊 Guardar y rendir este gasto ahora</button>` : ''}
+      ${!t && !e.rendido ? `<button class="btn" data-act="saveExpense" data-id="${e.id || ''}" data-trip="" data-rendir="1">📊 Guardar y rendir este gasto ahora</button>` : ''}
       ${e.id ? `<button class="btn bad" data-act="delExpense" data-id="${e.id}">Borrar gasto</button>` : ''}</div>`);
     expenseForm.existing = existing;
   }
@@ -521,11 +521,10 @@
     const e = (id && await DB.get('expenses', id)) || { id: DB.id(), tripId: tripId || null, created: Date.now() };
     Object.assign(e, { concepto: conc.dataset.v, monto, medio: medio ? medio.dataset.v : 'visa', fecha: val('xFecha'), nota: val('xNota') });
     if (!e.fecha) return toast('Poné la fecha');
-    const rb = document.getElementById('xRend'); if (rb && !rb.checked) delete e.rendido;
     await DB.put('expenses', e);
     await storePhotos('ticket', e.id);
     closeSheet(); toast('Gasto guardado ✓'); render();
-    if (rendir) await rendirLocal([e.id], e.medio);
+    if (rendir) { await rendirForm(); document.querySelectorAll('.rlChk').forEach(i => { i.checked = i.dataset.id === e.id; }); }
   }
   // ---------- saldo corrido de la VISA de la empresa ----------
   // Parte del último saldo conocido (saldo al salir o al volver de un viaje, o una corrección a mano)
@@ -641,6 +640,151 @@
     }
     const P = U.periodRange(U.periodOf(t.hasta, S.cfg.cierre), S.cfg.cierre);
     offerFile(xblob(r.buffer), r.filename, `${P.key} ${P.mesFin}/Gastos sin viaje`);
+  }
+
+  // =====================================================================
+  // PESTAÑA GASTOS: saldo de la VISA, lo gastado, lo rendido y "Rendir ahora"
+  // =====================================================================
+  const concNom = e => (U.CONCEPTOS.find(x => x[0] === e.concepto) || [, 'Otros'])[1];
+  const suma = l => Math.round(l.reduce((a, e) => a + (Number(e.monto) || 0), 0) * 100) / 100;
+  async function rendiciones() { return (((await DB.get('settings', 'rendiciones')) || {}).value || []).slice().sort((a, b) => b.n - a.n); }
+  async function saveRendiciones(l) { await DB.put('settings', { key: 'rendiciones', value: l }); }
+  async function viewGastos() {
+    const ex = await DB.all('expenses'), tr = await DB.all('trips'), rs = await rendiciones();
+    const tName = id => { const t = tr.find(x => x.id === id); return t ? tripName(t) : 'viaje borrado'; };
+    const hoy = U.today(), sem = U.addDays(hoy, -6), P = U.periodRange(U.periodOf(hoy, S.cfg.cierre), S.cfg.cierre);
+    const pend = ex.filter(e => !e.rendido), rendidos = ex.filter(e => e.rendido);
+    const hasta = rendidos.map(e => e.fecha).sort().pop();
+    const F = S.gF = S.gF || { estado: 'pend', medio: 'todos', desde: '', hasta: '' };
+    const L = ex.filter(e => (F.estado === 'todos' || (F.estado === 'pend' ? !e.rendido : e.rendido)) && (F.medio === 'todos' || (F.medio === 'visa' ? e.medio === 'visa' : e.medio !== 'visa'))
+      && (!F.desde || e.fecha >= F.desde) && (!F.hasta || e.fecha <= F.hasta)).sort((a, b) => (b.fecha + (b.created || 0)).localeCompare(a.fecha + (a.created || 0)));
+    let h = `<h2>Gastos y rendiciones</h2>${await visaCard()}
+      <div class="kpis"><div class="kpi"><b>${U.money(suma(ex.filter(e => e.fecha >= sem && e.fecha <= hoy)))}</b><span>gastado en 7 días</span></div>
+      <div class="kpi"><b>${U.money(suma(ex.filter(e => e.fecha >= P.start && e.fecha <= P.end)))}</b><span>gastado en ${E(P.mesFin)}</span></div>
+      <div class="kpi"><b>${U.money(suma(pend.filter(e => e.medio === 'visa')))}</b><span>VISA sin rendir</span></div>
+      <div class="kpi"><b>${U.money(suma(pend.filter(e => e.medio !== 'visa')))}</b><span>personal sin rendir</span></div></div>
+      <div class="banner ${pend.length ? 'warn' : 'ok'}">${hasta ? `✅ Rendido hasta el <b>${U.ddmmyy(hasta)}</b>.` : 'Todavía no rendiste nada desde la app.'} ${pend.length ? `Faltan rendir ${pend.length} gasto(s), desde el ${U.ddmm(pend.map(e => e.fecha).sort()[0])}.` : 'No hay nada pendiente.'}</div>
+      <div class="btns two"><button class="btn pri big" data-act="rendirForm">📊 Rendir ahora</button><button class="btn big" data-act="newExpense" data-trip="">➕ Gasto sin viaje</button></div>
+      <div class="seg" style="margin-top:12px">${[['pend', 'Sin rendir'], ['rend', 'Rendidos'], ['todos', 'Todos']].map(([k, l]) => `<button data-act="gFiltro" data-k="estado" data-v="${k}" class="${F.estado === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <div class="seg" style="margin-top:6px">${[['todos', 'Todo'], ['visa', '💳 VISA'], ['personal', '👛 Personal']].map(([k, l]) => `<button data-act="gFiltro" data-k="medio" data-v="${k}" class="${F.medio === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <div class="grid2"><div><label>Desde</label><input type="date" id="gDes" value="${E(F.desde)}"></div><div><label>Hasta</label><input type="date" id="gHas" value="${E(F.hasta)}"></div></div>`;
+    h += `<h3>${L.length} gasto(s) · ${U.money(suma(L))}</h3><div class="card">${L.length ? `<ul class="list">${L.map(e => `<li data-act="editExpense" data-id="${e.id}"><div class="grow"><div class="t">${E(concNom(e))}${e.nota ? ' · ' + E(e.nota) : ''}</div>
+      <div class="s">${U.ddmm(e.fecha)} · ${e.medio === 'visa' ? '💳 VISA' : '👛 Personal'} · ${e.tripId ? '🚗 ' + E(tName(e.tripId)) : 'sin viaje'} · ${e.rendido ? `✅ rendido ${U.ddmm(e.rendido)}${e.rendicion ? ' (N° ' + E(String(e.rendicion).replace('R-', '')) + ')' : ''}` : '⏳ sin rendir'}</div></div><span class="amount">${U.money(e.monto)}</span></li>`).join('')}</ul>` : '<div class="mute">No hay gastos con este filtro.</div>'}</div>`;
+    if (L.length) {
+      const por = {}; for (const e of L) por[concNom(e)] = (por[concNom(e)] || 0) + (Number(e.monto) || 0);
+      h += `<details class="card"><summary><b>Resumen por concepto</b> <span class="mute small">(de la lista de arriba)</span></summary><ul class="list">${Object.entries(por).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<li><div class="grow">${E(k)}</div><span class="amount">${U.money(v)}</span></li>`).join('')}</ul></details>`;
+    }
+    h += `<h3>Rendiciones hechas</h3><div class="card">${rs.length ? `<ul class="list">${rs.map(r => `<li data-act="verRendicion" data-id="${r.id}"><div class="grow"><div class="t">N° ${r.n} · ${U.ddmmyy(r.fecha)}</div>
+      <div class="s">del ${U.ddmm(r.desde)} al ${U.ddmm(r.hasta)} · ${r.ids.length} gasto(s) · ${r.archivos.length} planilla(s)</div></div><span class="amount">${U.money(r.total)}</span></li>`).join('')}</ul>` : '<div class="mute">Todavía ninguna. Tocá "Rendir ahora" cuando quieras.</div>'}</div>`;
+    return h;
+  }
+  // formulario "Rendir ahora": período + gastos sin rendir, agrupados por viaje
+  async function rendirForm(opt = {}) {
+    const ex = (await DB.all('expenses')).filter(e => !e.rendido && (!opt.tripId || e.tripId === opt.tripId)).sort((a, b) => a.fecha.localeCompare(b.fecha));
+    if (!ex.length) return toast(opt.tripId ? 'Los gastos de este viaje ya están rendidos' : 'No hay gastos sin rendir');
+    const tr = await DB.all('trips'), rs = await rendiciones();
+    const tName = id => { const t = tr.find(x => x.id === id); return t ? tripName(t) + ' · ' + U.ddmm(t.desde) : 'Viaje'; };
+    const grupos = {}; for (const e of ex) (grupos[e.tripId || ''] = grupos[e.tripId || ''] || []).push(e);
+    const ult = rs.length ? rs[0].hasta : '';
+    openSheet(opt.tripId ? 'Rendir este viaje' : 'Rendir gastos', `
+      <div class="mute">Sale <b>una planilla oficial por viaje</b> y <b>una aparte para los gastos sin viaje</b>, separadas por medio de pago (VISA empresa o personal). Destildá lo que no quieras incluir.</div>
+      <div class="grid2"><div><label>Desde</label><input type="date" id="rlDes" value="${ex[0].fecha}"></div><div><label>Hasta</label><input type="date" id="rlHas" value="${U.today()}"></div></div>
+      <div class="chips" style="margin-top:8px">${ult ? `<button class="chip" data-act="rlRango" data-desde="${U.addDays(ult, 1)}">Desde la última rendición</button>` : ''}<button class="chip" data-act="rlRango" data-d="7">Última semana</button><button class="chip" data-act="rlRango" data-d="15">Últimos 15 días</button><button class="chip" data-act="rlRango" data-d="0">Todo lo pendiente</button></div>
+      <label style="display:flex;gap:10px;align-items:center;color:var(--ink)"><input type="checkbox" id="rlVisa" style="width:22px;height:22px" checked> 💳 VISA empresa</label>
+      <label style="display:flex;gap:10px;align-items:center;color:var(--ink);margin-top:4px"><input type="checkbox" id="rlPers" style="width:22px;height:22px" checked> 👛 Gastos personales (reintegro)</label>
+      ${Object.entries(grupos).map(([tid, l]) => `<h3 style="margin:14px 0 4px">${tid ? '🚗 ' + E(tName(tid)) : '🏠 Sin viaje'}</h3><div class="card"><ul class="list">${l.map(e => `<li><label style="display:flex;gap:10px;align-items:center;margin:0;color:var(--ink);font-size:15px;width:100%">
+        <input type="checkbox" class="rlChk" data-id="${e.id}" data-m="${e.medio === 'visa' ? 'visa' : 'personal'}" data-f="${e.fecha}" style="width:22px;height:22px;flex:none" checked>
+        <span class="grow">${U.ddmm(e.fecha)} · ${E(concNom(e))}${e.nota ? ' · ' + E(e.nota) : ''}<div class="mute small">${e.medio === 'visa' ? 'VISA empresa' : 'Personal'}</div></span>
+        <span class="amount">${U.money(e.monto)}</span></label></li>`).join('')}</ul></div>`).join('')}
+      <div class="btns"><button class="btn pri big" data-act="rendirGo">📊 Armar las planillas</button></div>`, box => {
+      box.querySelector('#rlDes').onchange = rlAplicar; box.querySelector('#rlHas').onchange = rlAplicar;
+    });
+  }
+  // detalle del saldo para una parte de los gastos de un viaje (los demás del viaje cuentan para el saldo pero no salen en esta rendición)
+  async function detalleTripParte(t, todos, parte) {
+    if (t.saldoIda == null) return null;
+    const own = todos.filter(e => e.medio === 'visa' && Number(e.monto));
+    return visaDetalle({ saldo: t.saldoIda, fecha: t.desde, txt: `saldo al salir a ${t.localidad || t.motivo || 'viaje'} (${U.ddmm(t.desde)})` }, own.concat(await visaAjenos(t)), parte);
+  }
+  // arma una planilla por viaje (y una para los sin viaje) por medio de pago
+  async function armarRendicion(list) {
+    const files = [], tr = await DB.all('trips');
+    const grupos = {}; for (const e of list) (grupos[e.tripId || ''] = grupos[e.tripId || ''] || []).push(e);
+    for (const [tid, l] of Object.entries(grupos)) for (const medio of ['visa', 'personal']) {
+      const m = l.filter(e => (e.medio === 'visa') === (medio === 'visa')).map(e => Object.assign({}, e, { medio: medio === 'visa' ? 'visa' : e.medio }));
+      if (!m.length) continue;
+      if (tid) {
+        const t = tr.find(x => x.id === tid); if (!t) continue;
+        const todos = await DB.byIndex('expenses', 'tripId', tid);
+        const det = medio === 'visa' ? await detalleTripParte(t, todos, m) : null;
+        const completo = todos.filter(e => (e.medio === 'visa') === (medio === 'visa')).length === m.length;
+        const first = det && det.rows.find(r => r.enEsta);
+        const tt = completo ? t : Object.assign({}, t, { saldoIda: first ? first.antes : t.saldoIda, saldoVuelta: null, motivo: (t.motivo || '') + ' (parcial)' });
+        const r = await XL.buildRendicion({ trip: Object.assign({}, tt, { presentacion: U.today() }), expenses: m.map(e => Object.assign({}, e, { medio })), medio, cfg: S.cfg, detalle: det });
+        files.push({ r, carpeta: U.safe(`${t.desde} ${t.localidad || ''} - ${t.motivo || 'viaje'}`), ids: m.map(e => e.id), tid, medio });
+      } else {
+        const r = await XL.buildRendicion({ trip: tripLocal(m, medio === 'visa' ? await visaAntesDe(m) : null), expenses: m.map(e => Object.assign({}, e, { medio })), medio, cfg: S.cfg, detalle: medio === 'visa' ? await detalleLocal(m) : null });
+        files.push({ r, carpeta: 'Gastos sin viaje', ids: m.map(e => e.id), tid: '', medio });
+      }
+    }
+    return files;
+  }
+  async function rendirGo() {
+    const ids = [...document.querySelectorAll('.rlChk')].filter(i => i.checked && ((i.dataset.m === 'visa' && $('#rlVisa').checked) || (i.dataset.m !== 'visa' && $('#rlPers').checked))).map(i => i.dataset.id);
+    if (!ids.length) return toast('No hay gastos tildados');
+    if (!S.cfg.empleado) toast('Tip: poné tu nombre en Más → Ajustes');
+    const list = []; for (const id of ids) { const e = await DB.get('expenses', id); if (e) list.push(e); }
+    const files = await armarRendicion(list);
+    if (!files.length) return toast('No se pudo armar ninguna planilla');
+    const rs = await rendiciones(), n = (rs.length ? rs[0].n : 0) + 1, f = list.map(e => e.fecha).sort();
+    const nombre = U.safe(`Rendicion ${n} - ${U.ddmm(f[0]).replace('/', '-')} al ${U.ddmm(f[f.length - 1]).replace('/', '-')}`);
+    let blob, filename;
+    if (files.length === 1) { blob = xblob(files[0].r.buffer); filename = files[0].r.filename; }
+    else {
+      const zip = new JSZip(), z = zip.folder(nombre);
+      for (const x of files) z.folder(x.carpeta).file(x.r.filename, x.r.buffer);
+      for (const e of list) for (const p of await photosOf(e.id)) { const d = await describePhoto(p); z.folder(e.tripId ? files.find(x => x.tid === e.tripId).carpeta : 'Gastos sin viaje').folder('Tickets').file(d ? d.name : p.id + '.jpg', p.blob); }
+      blob = await zip.generateAsync({ type: 'blob' }); filename = nombre + '.zip';
+    }
+    const total = suma(list);
+    if (ask(`Rendición N° ${n} lista: ${files.length} planilla(s), ${list.length} gasto(s), ${U.money(total)}.\n\n¿Marco estos gastos como rendidos? (después se puede deshacer)`)) {
+      const hoy = U.today(), rid = 'R-' + n;
+      for (const e of list) { e.rendido = hoy; e.rendicion = rid; await DB.put('expenses', e); }
+      for (const x of files) if (x.tid) {
+        const t = await DB.get('trips', x.tid), todos = await DB.byIndex('expenses', 'tripId', x.tid);
+        if (t && todos.filter(e => (e.medio === 'visa') === (x.medio === 'visa')).every(e => e.rendido)) { t.rendido = Object.assign({}, t.rendido, { [x.medio]: hoy }); await DB.put('trips', t); }
+      }
+      rs.push({ id: rid, n, fecha: hoy, desde: f[0], hasta: f[f.length - 1], ids: list.map(e => e.id), total, archivos: files.map(x => x.r.filename) });
+      await saveRendiciones(rs);
+    }
+    closeSheet(); await render();
+    const P = U.periodRange(U.periodOf(f[f.length - 1], S.cfg.cierre), S.cfg.cierre);
+    offerFile(blob, filename, `${P.key} ${P.mesFin}/Rendiciones`);
+  }
+  async function verRendicion(id) {
+    const r = (await rendiciones()).find(x => x.id === id); if (!r) return;
+    const ex = []; for (const i of r.ids) { const e = await DB.get('expenses', i); if (e) ex.push(e); }
+    openSheet(`Rendición N° ${r.n}`, `<div class="mute">Hecha el ${U.ddmmyy(r.fecha)} · gastos del ${U.ddmmyy(r.desde)} al ${U.ddmmyy(r.hasta)} · ${U.money(r.total)}</div>
+      <div class="card" style="margin-top:8px"><ul class="list">${ex.map(e => `<li data-act="editExpense" data-id="${e.id}"><div class="grow"><div class="t">${E(concNom(e))}${e.nota ? ' · ' + E(e.nota) : ''}</div><div class="s">${U.ddmm(e.fecha)} · ${e.medio === 'visa' ? 'VISA' : 'Personal'}${e.rendicion === r.id ? '' : ' · ⚠️ ya no está en esta rendición'}</div></div><span class="amount">${U.money(e.monto)}</span></li>`).join('')}</ul></div>
+      <div class="mute small">Planillas: ${r.archivos.map(E).join(' · ')}</div>
+      <div class="btns"><button class="btn pri" data-act="rendRebajar" data-id="${r.id}">⬇️ Volver a armar las planillas</button>
+      <button class="btn bad" data-act="rendDeshacer" data-id="${r.id}">↩️ Deshacer rendición (vuelven a "sin rendir")</button></div>`);
+  }
+  async function rendDeshacer(id) {
+    const rs = await rendiciones(), r = rs.find(x => x.id === id); if (!r) return;
+    if (!ask(`¿Deshacer la rendición N° ${r.n}?\n\nLos ${r.ids.length} gastos vuelven a "sin rendir" y la podés hacer de nuevo.`)) return;
+    for (const i of r.ids) { const e = await DB.get('expenses', i); if (e && e.rendicion === id) { delete e.rendido; delete e.rendicion; await DB.put('expenses', e); if (e.tripId) { const t = await DB.get('trips', e.tripId); if (t && t.rendido) { delete t.rendido[e.medio === 'visa' ? 'visa' : 'personal']; if (!Object.keys(t.rendido).length) delete t.rendido; await DB.put('trips', t); } } } }
+    await saveRendiciones(rs.filter(x => x.id !== id));
+    closeSheet(); toast(`Rendición N° ${r.n} deshecha`); render();
+  }
+  async function rendRebajar(id) {
+    const r = (await rendiciones()).find(x => x.id === id); if (!r) return;
+    const list = []; for (const i of r.ids) { const e = await DB.get('expenses', i); if (e) list.push(e); }
+    const files = await armarRendicion(list); if (!files.length) return toast('No hay gastos');
+    let blob, filename;
+    if (files.length === 1) { blob = xblob(files[0].r.buffer); filename = files[0].r.filename; }
+    else { const zip = new JSZip(), z = zip.folder(`Rendicion ${r.n}`); for (const x of files) z.folder(x.carpeta).file(x.r.filename, x.r.buffer); blob = await zip.generateAsync({ type: 'blob' }); filename = `Rendicion ${r.n}.zip`; }
+    offerFile(blob, filename);
   }
   async function finishTrip(id) {
     const t = await DB.get('trips', id);
@@ -1360,8 +1504,8 @@
       <div class="kpis"><div class="kpi"><b>${trab}</b><span>días trabajados</span></div><div class="kpi"><b>${U.fmtHs(extra)}</b><span>hs extra</span></div><div class="kpi"><b>${trs.length}</b><span>viajes</span></div>
       <div class="kpi"><b>${svcs.length}</b><span>services</span></div><div class="kpi"><b>${km}</b><span>km recorridos</span></div><div class="kpi"><b>${pendFotos}</b><span>fotos sin subir</span></div></div>`;
     if (sinFoto) h += `<div class="banner warn">${sinFoto} orden(es) de service sin foto de la hoja firmada.</div>`;
-    const locPend = (await DB.all('expenses')).filter(e => !e.tripId && !e.rendido && e.fecha >= P.start && e.fecha <= P.end);
-    if (locPend.length) h += `<div class="banner warn">💳 ${locPend.length} gasto(s) sin viaje sin rendir (${U.money(locPend.reduce((a, e) => a + (Number(e.monto) || 0), 0))}). Salen en la carpeta de cierre del mes. <a href="#" data-act="rendirLocal">Rendir ahora</a></div>`;
+    const exPend = (await DB.all('expenses')).filter(e => !e.rendido && e.fecha >= P.start && e.fecha <= P.end);
+    if (exPend.length) h += `<div class="banner warn">💳 ${exPend.length} gasto(s) del período sin rendir (${U.money(suma(exPend))}). La rendición se hace aparte, desde la pestaña Gastos. <a href="#" data-act="goGastos">Ir a Gastos</a></div>`;
     const rems = await remitosDe(P);
     if (rems.length) {
       const leidos = rems.filter(x => x.p.remito).length, rev = rems.filter(x => x.p.remito && x.p.remito.revisado).length;
@@ -1395,25 +1539,7 @@
     const svcs = (await DB.all('services')).filter(v => v.fecha >= P.start && v.fecha <= P.end).sort((a, b) => a.fecha.localeCompare(b.fecha));
     await addServicesToZip(f.folder('Services'), svcs, `Resumen services ${P.mesFin} ${P.year}`, await remitosParaExportar(P));
     for (const d of P.days) for (const p of await photosOf('day:' + d)) { const x = await describePhoto(p); f.folder('Licencias por estudio').file(x ? x.name : p.id + '.jpg', p.blob); }
-    const trs = (await trips()).filter(t => t.desde >= P.start && t.desde <= P.end);
-    for (const t of trs) {
-      const tf = f.folder('Viajes').folder(U.safe(`${t.desde} ${t.localidad || ''} - ${t.motivo || ''}`));
-      const ex = await DB.byIndex('expenses', 'tripId', t.id);
-      for (const medio of ['visa', 'personal']) {
-        if (medio === 'personal' && !ex.some(e => e.medio === 'personal')) continue;
-        const r = await XL.buildRendicion({ trip: t, expenses: ex, medio, cfg: S.cfg, detalle: medio === 'visa' ? await detalleTrip(t, ex) : null }); tf.file(r.filename, r.buffer);
-      }
-      for (const e of ex) for (const p of await photosOf(e.id)) { const d = await describePhoto(p); tf.folder('Tickets').file(d ? d.name : p.id + '.jpg', p.blob); }
-    }
-    const loc = (await DB.all('expenses')).filter(e => !e.tripId && !e.rendido && e.fecha >= P.start && e.fecha <= P.end);
-    if (loc.length) {
-      const lf = f.folder('Gastos sin viaje');
-      for (const medio of ['visa', 'personal']) {
-        const l = loc.filter(e => e.medio === medio); if (!l.length) continue;
-        const r = await XL.buildRendicion({ trip: tripLocal(l, medio === 'visa' ? await visaAntesDe(l) : null), expenses: l, medio, cfg: S.cfg, detalle: medio === 'visa' ? await detalleLocal(l) : null }); lf.file(r.filename, r.buffer);
-      }
-      for (const e of loc) for (const p of await photosOf(e.id)) { const d = await describePhoto(p); lf.folder('Tickets').file(d ? d.name : p.id + '.jpg', p.blob); }
-    }
+    // las rendiciones de gastos ya no van en el cierre del mes: se hacen desde la pestaña Gastos
     return { blob: await zip.generateAsync({ type: 'blob' }), filename: base + '.zip', P, horas: h };
   }
 
@@ -1452,7 +1578,7 @@
       <button class="btn" data-act="importViajes">🧳 Importar viajes de service (2025–2026)</button>` : ''}</div></div>`;
     h += `<h2>Copia de seguridad</h2><div class="card"><div class="mute small">Todo se guarda en este celu. Además de Drive, podés bajar una copia de tus datos (sin fotos) o restaurarla en otro celu.</div>
       <div class="btns two"><button class="btn" data-act="exportJson">⬇️ Exportar datos</button><button class="btn" data-act="importJson">⬆️ Restaurar</button></div></div>
-      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v21 · funciona sin internet</div>`;
+      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v22 · funciona sin internet</div>`;
     return h;
   }
   async function importViajes() {
@@ -1579,7 +1705,7 @@
     S.compDays = new Set((await DB.all('photos')).filter(p => p.kind === 'estudio' && p.refId).map(p => p.refId.slice(4)));
     S.tripTras = {}; for (const t of await DB.all('trips')) if (t.traslado) S.tripTras[t.id] = t.traslado;
     document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab));
-    const v = { dia: viewDia, viajes: viewViajes, services: viewServices, problemas: viewProblemas, mes: viewMes, mas: viewMas }[S.tab];
+    const v = { dia: viewDia, viajes: viewViajes, gastos: viewGastos, services: viewServices, problemas: viewProblemas, mes: viewMes, mas: viewMas }[S.tab];
     try { $('#view').innerHTML = await v(); } catch (e) { console.error(e); $('#view').innerHTML = `<div class="banner bad">Error: ${E(e.message)}</div>`; }
     const dp = $('#dayPick'); if (dp) dp.onchange = () => { if (dp.value) { S.day = dp.value; render(); } };
     const fm = $('#fillMissing'); if (fm) fm.onchange = () => { S.fillMissing = fm.checked; render(); };
@@ -1602,6 +1728,7 @@
     install: async () => { if (S.installEvt) { S.installEvt.prompt(); await S.installEvt.userChoice; S.installEvt = null; render(); } },
     dayPrev: () => { S.day = U.addDays(S.day, -1); render(); },
     dayNext: () => { S.day = U.addDays(S.day, 1); render(); },
+    goGastos: () => { S.tab = 'gastos'; render(); window.scrollTo(0, 0); },
     goDay: el => { S.day = el.dataset.d; S.tab = 'dia'; render(); window.scrollTo(0, 0); },
     quickNormal: async () => { await DB.put('days', { date: S.day, tipo: 'normal', inicio: S.cfg.inicio, fin: S.cfg.fin, obs: '', updated: Date.now() }); toast('Jornada normal cargada ✓'); render(); },
     quickTipo: async el => { await DB.put('days', { date: S.day, tipo: el.dataset.tipo, updated: Date.now() }); toast(U.TIPOS[el.dataset.tipo].label + ' ✓'); render(); },
@@ -1635,11 +1762,22 @@
     openTrip: el => { S.tab = 'viajes'; S.tripId = el.dataset.id; render(); window.scrollTo(0, 0); },
     backTrips: () => { S.tripId = null; render(); },
     newExpense: el => { currentRefId = null; expenseForm(el.dataset.trip || ''); },
-    rendirLocal: () => rendirLocalForm(),
+    rendirLocal: () => rendirForm(),
+    rendirForm: () => rendirForm(),
+    rendirTrip: el => rendirForm({ tripId: el.dataset.id }),
+    rendirGo: () => rendirGo(),
+    verRendicion: el => verRendicion(el.dataset.id),
+    rendDeshacer: el => rendDeshacer(el.dataset.id),
+    rendRebajar: el => rendRebajar(el.dataset.id),
+    gFiltro: el => { S.gF = Object.assign(S.gF || {}, { [el.dataset.k]: el.dataset.v }); render(); },
+    desmarcarGasto: async el => { const e = await DB.get('expenses', el.dataset.id); if (!e || !ask('¿Desmarcar este gasto? Vuelve a "sin rendir" y sale en la próxima rendición.')) return;
+      delete e.rendido; delete e.rendicion; await DB.put('expenses', e);
+      if (e.tripId) { const t = await DB.get('trips', e.tripId); if (t && t.rendido) { delete t.rendido[e.medio === 'visa' ? 'visa' : 'personal']; if (!Object.keys(t.rendido).length) delete t.rendido; await DB.put('trips', t); } }
+      closeSheet(); toast('Gasto desmarcado ✓'); render(); },
     rlRango: el => {
-      const d = Number(el.dataset.d), des = $('#rlDes'), has = $('#rlHas');
-      has.value = U.today();
-      des.value = d ? U.addDays(U.today(), -(d - 1)) : ([...document.querySelectorAll('.rlChk')].map(i => i.dataset.f).sort()[0] || U.today());
+      const des = $('#rlDes'), has = $('#rlHas');
+      if (el.dataset.desde) { des.value = el.dataset.desde; has.value = U.today(); }
+      else { const d = Number(el.dataset.d); des.value = d ? U.addDays(U.today(), -(d - 1)) : '2000-01-01'; has.value = U.today(); }
       rlAplicar();
     },
     unrendTrip: async el => { const t = await DB.get('trips', el.dataset.id); if (!ask('¿Desmarcar la rendición de este viaje?')) return; delete t.rendido; await DB.put('trips', t);

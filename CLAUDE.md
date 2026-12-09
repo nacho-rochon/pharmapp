@@ -7,7 +7,7 @@ App web instalable (PWA) para el celular de un técnico de service de MG Pharmac
 - Antes de crear cuentas, publicar fuera del repo o tocar su Google/Drive, preguntar.
 
 ## Archivos
-- `index.html`, `styles.css`: pantalla y estilos (6 pestañas: Día, Viajes, Services, Problemas, Mes, Más).
+- `index.html`, `styles.css`: pantalla y estilos (7 pestañas: Día, Viajes, Gastos, Services, Problemas, Mes, Más).
 - `app.js`: toda la lógica de pantallas y acciones (`actions` = botones con `data-act`).
 - `util.js`: fechas, períodos (del 26 al 25), tipos de día, cálculo de horas extra.
 - `excel.js`: planilla de horas (diseño propio con ExcelJS), rendición de gastos (sobre `templates/rendicion.xlsx`, planilla oficial de la empresa) y resumen de services.
@@ -56,6 +56,7 @@ App web instalable (PWA) para el celular de un técnico de service de MG Pharmac
   - Pestaña Services: arriba "🟡 Sin terminar" (estado distinto de Resuelto y con síntoma).
 - v20 (9/12/2026), script v9: al corregir un service ya anotado, la app manda `cambios` [{campo, antes, ahora}] (`cambiosBase`, comparando con `baseSig`) y el script (`modificar`) busca su entrada en NOTAS por "ID <id>)" en la línea Fuente y agrega al final "Modificación N (fecha, técnico): campo: antes → ahora". No pisa nada. Si no la encuentra, crea una entrada "(actualización)" como antes. Guía de BASE COMUN v8 con esta regla. En Problemas, las filas que vienen solo del HISTORIAL tienen "Anular (repetido o cargado por error)" (`anularHist` → cola `anular`).
 - v21 (9/12/2026): equipos y clientes sin repetir por datos, no por cómo están escritos. El JSON de Equipos en clientes trae `codigoCliente` y `clienteAlias` (otros nombres: "Hosp. Cura, HOSP CURA…"; se cargan en la colección `clientes`, campo `alias`, de CHATBOTCORP). `codCliente` resuelve nombre o alias → código; `mismoCli` compara por código y, si no se conoce, por palabras. `modeloOf` lleva el modelo al nombre oficial del INDICE por alias ("AU 700" → "AU DXC 700"). La lista de equipos muestra el cliente con su primer alias (`nombreCli`).
+- v22 (9/12/2026): pestaña **Gastos** (`viewGastos`): saldo VISA (`visaCard`), gastado en 7 días y en el período, VISA y personal sin rendir, "Rendido hasta" (última fecha de gasto rendido), lista filtrable (`S.gF`: estado, medio, fechas), resumen por concepto e historial de rendiciones (settings `rendiciones` [{id 'R-n', n, fecha, desde, hasta, ids, total, archivos}]). "Rendir ahora" (`rendirForm`/`rendirGo`/`armarRendicion`): período con atajos, una planilla oficial por viaje y una aparte para los gastos sin viaje, por medio de pago; si hay más de una sale un .zip con tickets. Marca `expense.rendido` (fecha) y `expense.rendicion` (id); `trip.rendido[medio]` cuando todos los del viaje están rendidos. Rendición parcial de un viaje: saldo E31 = saldo antes del primer gasto incluido (`detalleTripParte`) y motivo "(parcial)". "Deshacer rendición" y "Desmarcar" por gasto. Viajes queda solo con viajes ("Rendir los gastos de este viaje" abre el mismo formulario). El cierre del mes ya no incluye rendiciones: solo avisa lo pendiente.
 
 ## Repo público
 Nunca subir datos personales (nombres, saldos, clientes reales con datos, fotos). El nombre del empleado se carga en Ajustes de la app.
