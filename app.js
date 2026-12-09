@@ -659,7 +659,7 @@
     const L = ex.filter(e => (F.estado === 'todos' || (F.estado === 'pend' ? !e.rendido : e.rendido)) && (F.medio === 'todos' || (F.medio === 'visa' ? e.medio === 'visa' : e.medio !== 'visa'))
       && (!F.desde || e.fecha >= F.desde) && (!F.hasta || e.fecha <= F.hasta)).sort((a, b) => (b.fecha + (b.created || 0)).localeCompare(a.fecha + (a.created || 0)));
     let h = `<h2>Gastos y rendiciones</h2>${await visaCard()}
-      <div class="kpis"><div class="kpi"><b>${U.money(suma(ex.filter(e => e.fecha >= sem && e.fecha <= hoy)))}</b><span>gastado en 7 días</span></div>
+      <div class="kpis k4"><div class="kpi"><b>${U.money(suma(ex.filter(e => e.fecha >= sem && e.fecha <= hoy)))}</b><span>gastado en 7 días</span></div>
       <div class="kpi"><b>${U.money(suma(ex.filter(e => e.fecha >= P.start && e.fecha <= P.end)))}</b><span>gastado en ${E(P.mesFin)}</span></div>
       <div class="kpi"><b>${U.money(suma(pend.filter(e => e.medio === 'visa')))}</b><span>VISA sin rendir</span></div>
       <div class="kpi"><b>${U.money(suma(pend.filter(e => e.medio !== 'visa')))}</b><span>personal sin rendir</span></div></div>
@@ -1578,7 +1578,7 @@
       <button class="btn" data-act="importViajes">🧳 Importar viajes de service (2025–2026)</button>` : ''}</div></div>`;
     h += `<h2>Copia de seguridad</h2><div class="card"><div class="mute small">Todo se guarda en este celu. Además de Drive, podés bajar una copia de tus datos (sin fotos) o restaurarla en otro celu.</div>
       <div class="btns two"><button class="btn" data-act="exportJson">⬇️ Exportar datos</button><button class="btn" data-act="importJson">⬆️ Restaurar</button></div></div>
-      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v22 · funciona sin internet</div>`;
+      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v23 · funciona sin internet</div>`;
     return h;
   }
   async function importViajes() {
