@@ -766,11 +766,30 @@
     if (sa === sb) return true;
     return (A.length > 0 && A.every(t => sb.includes(t))) || (B.length > 0 && B.every(t => sa.includes(t)));
   }
+  // cliente "oficial" (código de cliente de Equipos en clientes) según su nombre o sus otros nombres (clienteAlias)
+  let codMemo = { ref: null, m: new Map() };
+  function codCliente(n) {
+    const s = simp(n); if (!s) return '';
+    if (codMemo.ref !== S.equipos) codMemo = { ref: S.equipos, m: new Map() };
+    if (codMemo.m.has(s)) return codMemo.m.get(s);
+    const cod = e => e.codigoCliente || simp(e.cliente);
+    let r = '';
+    for (const e of S.equipos) if (simp(e.cliente) === s || String(e.clienteAlias || '').split(',').some(a => simp(a) === s)) { r = cod(e); break; }
+    if (!r) for (const e of S.equipos) if (mismoCliente(n, e.cliente)) { r = cod(e); break; }
+    codMemo.m.set(s, r); return r;
+  }
+  // mismo cliente: primero por código (nombre o alias), si no se conoce, por palabras
+  const mismoCli = (a, b) => { const ca = codCliente(a), cb = codCliente(b); return ca && cb ? ca === cb : mismoCliente(a, b); };
+  // nombre con el que Nacho conoce al cliente (el primer alias, si hay)
+  const nombreCli = e => (String(e.clienteAlias || '').split(',')[0] || '').trim() || e.cliente || '';
+  // modelo oficial del INDICE (ej. "AU 700" → "AU DXC 700")
+  const modeloOf = (marca, modelo) => (oficial(marca, modelo) || {}).modelo || modelo || '';
   async function equiposLista() {
     const raw = [];
     const add = (e, src) => {
       if (!e.modelo) return;
-      raw.push({ cliente: e.cliente || '', localidad: e.localidad || '', marca: e.proveedor || e.marca || '', modelo: e.modelo, serie: e.serie || '', estado: e.estado || '', src });
+      const marca = e.proveedor || e.marca || '';
+      raw.push({ cliente: src === 'app' ? nombreCli(e) : (e.cliente || ''), localidad: e.localidad || '', marca, modelo: modeloOf(marca, e.modelo), serie: e.serie || '', estado: e.estado || '', src });
     };
     for (const e of S.equipos) add(e, 'app');
     for (const v of await DB.all('services')) add(v, 'service');
@@ -781,7 +800,7 @@
     const out = [];
     for (const e of raw.filter(x => x.serie).concat(raw.filter(x => !x.serie))) {
       const igual = e.serie ? out.find(x => ns(x.serie) === ns(e.serie))
-        : out.find(x => ns(x.modelo) === ns(e.modelo) && ((!x.cliente && !e.cliente) || mismoCliente(x.cliente, e.cliente)));
+        : out.find(x => ns(x.modelo) === ns(e.modelo) && (!e.cliente || !x.cliente || mismoCli(x.cliente, e.cliente)));
       if (igual) { for (const k of ['localidad', 'marca', 'cliente']) if (!igual[k] && e[k]) igual[k] = e[k]; continue; }
       out.push(e);
     }
@@ -789,7 +808,7 @@
   }
   async function equiposDe(cli, loc) {
     const all = await equiposLista();
-    const porCli = cli ? all.filter(e => mismoCliente(cli, e.cliente)) : [];
+    const porCli = cli ? all.filter(e => mismoCli(cli, e.cliente)) : [];
     if (porCli.length) return { list: porCli, how: 'cliente' };
     const sl = simp(loc);
     const porLoc = sl ? all.filter(e => e.localidad && (simp(e.localidad).includes(sl) || sl.includes(simp(e.localidad)))) : [];
@@ -802,12 +821,12 @@
     const out = [];
     const add = (n, loc, fijo = false) => {
       n = String(n || '').trim(); loc = String(loc || '').trim(); if (!n) return;
-      const x = out.find(o => mismoCliente(o.nombre, n) && (!o.localidad || !loc || simp(o.localidad) === simp(loc)));
+      const x = out.find(o => mismoCli(o.nombre, n) && (!o.localidad || !loc || simp(o.localidad) === simp(loc) || (codCliente(o.nombre) && codCliente(o.nombre) === codCliente(n))));
       if (x) { if (!x.localidad && loc) x.localidad = loc; if (!x.fijo && /[()]/.test(x.nombre) && !/[()]/.test(n)) x.nombre = n; return; }
       out.push({ nombre: n, localidad: loc, fijo });
     };
     for (const o of clientOptions(await clients())) add(o.nombre, o.localidad, true); // los de Pharmapp mandan
-    for (const e of S.equipos) add(e.cliente, e.localidad);
+    for (const e of S.equipos) add(nombreCli(e), e.localidad);
     for (const v of await DB.all('services')) add(v.cliente, v.localidad);
     for (const p of await DB.all('problemas')) add(p.cliente, p.localidad);
     for (const h of S.hist) if (!anulada(h)) add(h.cliente, h.localidad);
@@ -1073,8 +1092,8 @@
   async function ordenParecida(f) {
     if (!f.cliente || !f.fecha) return null;
     const ns = x => simp(x).replace(/ /g, ''), desde = U.addDays(f.fecha, -7);
-    return (await DB.all('services')).filter(x => x.id !== f.id && mismoCliente(x.cliente, f.cliente) &&
-      (f.serie && x.serie ? ns(x.serie) === ns(f.serie) : (!f.modelo || !x.modelo || ns(x.modelo) === ns(f.modelo))) &&
+    return (await DB.all('services')).filter(x => x.id !== f.id && mismoCli(x.cliente, f.cliente) &&
+      (f.serie && x.serie ? ns(x.serie) === ns(f.serie) : (!f.modelo || !x.modelo || ns(modeloOf(x.marca, x.modelo)) === ns(modeloOf(f.marca, f.modelo)))) &&
       (x.fecha === f.fecha || (x.fecha >= desde && x.fecha <= f.fecha && U.estadoDe(x) !== 'Resuelto')))
       .sort((a, b) => b.fecha.localeCompare(a.fecha))[0] || null;
   }
@@ -1433,7 +1452,7 @@
       <button class="btn" data-act="importViajes">🧳 Importar viajes de service (2025–2026)</button>` : ''}</div></div>`;
     h += `<h2>Copia de seguridad</h2><div class="card"><div class="mute small">Todo se guarda en este celu. Además de Drive, podés bajar una copia de tus datos (sin fotos) o restaurarla en otro celu.</div>
       <div class="btns two"><button class="btn" data-act="exportJson">⬇️ Exportar datos</button><button class="btn" data-act="importJson">⬆️ Restaurar</button></div></div>
-      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v20 · funciona sin internet</div>`;
+      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v21 · funciona sin internet</div>`;
     return h;
   }
   async function importViajes() {
