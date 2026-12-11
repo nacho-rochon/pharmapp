@@ -100,6 +100,7 @@
   async function daysMap() { const m = {}; for (const d of await DB.all('days')) m[d.date] = d; return m; }
   async function trips() { return (await DB.all('trips')).sort((a, b) => (b.desde || '').localeCompare(a.desde || '')); }
   const tripName = t => `${t.motivo || 'Viaje'} · ${t.localidad || ''}`.trim();
+  Visa.init({ tripName });
   const tripCubre = (t, f) => !!f && t.desde <= f && (t.hasta || t.desde) >= f;
   // viajes que tiene sentido elegir para una fecha: los que la incluyen y los abiertos (sin importados ni cerrados viejos)
   const tripsPara = (tr, f, actual) => tr.filter(t => t.id === actual || tripCubre(t, f) || (t.estado !== 'cerrado' && !t.importado))
@@ -518,84 +519,8 @@
     closeSheet(); toast('Gasto guardado ✓'); render();
     if (rendir) { await rendirForm(); document.querySelectorAll('.rlChk').forEach(i => { i.checked = i.dataset.id === e.id; }); }
   }
-  // ---------- saldo corrido de la VISA de la empresa ----------
-  // Parte del último saldo conocido (saldo al salir o al volver de un viaje, o una corrección a mano)
-  // y le resta los gastos con la VISA que vinieron después, tengan viaje o no.
-  const FIN_DIA = 9e15;
-  const despues = (e, a) => e.fecha > a.fecha || (e.fecha === a.fecha && (e.created || 0) > a.ts);
-  const kx = e => e.fecha + String(e.created || 0).padStart(15, '0');
-  // ¿el gasto e viene después del saldo anotado A (y por lo tanto se le resta)?
-  const cuentaDesde = (A, e) => A.tipo === 'ida' && e.tripId === A.trip.id ? true : A.tipo === 'vuelta' && e.tripId === A.trip.id ? false : despues(e, A);
-  // todos los saldos anotados (al salir, al volver, correcciones a mano), del más viejo al más nuevo
-  async function visaAnclas() {
-    const tr = (await DB.all('trips')).filter(t => !t.importado);
-    const aj = ((await DB.get('settings', 'visaAjustes')) || {}).value || [];
-    const anc = [];
-    for (const t of tr) {
-      if (t.saldoIda != null && t.saldoIda !== '' && t.desde) anc.push({ tipo: 'ida', trip: t, fecha: t.desde, ts: t.saldoIdaTs || 0, saldo: Number(t.saldoIda), txt: `saldo al salir a ${t.localidad || t.motivo || 'viaje'} (${U.ddmm(t.desde)})` });
-      if (t.saldoVuelta != null && t.saldoVuelta !== '' && t.estado === 'cerrado') anc.push({ tipo: 'vuelta', trip: t, fecha: t.hasta || t.desde, ts: t.saldoVueltaTs || FIN_DIA, saldo: Number(t.saldoVuelta), txt: `saldo al volver de ${t.localidad || t.motivo || 'viaje'} (${U.ddmm(t.hasta || t.desde)})` });
-    }
-    for (const a of aj) anc.push({ tipo: 'ajuste', fecha: a.fecha, ts: a.ts, saldo: Number(a.saldo), txt: `saldo corregido a mano (${U.ddmm(a.fecha)})${a.nota ? ' · ' + a.nota : ''}` });
-    return anc.sort((a, b) => a.fecha.localeCompare(b.fecha) || a.ts - b.ts);
-  }
-  const visaGastos = async () => (await DB.all('expenses')).filter(e => e.medio === 'visa' && Number(e.monto)).sort((a, b) => kx(a).localeCompare(kx(b)));
-  const r2 = n => Math.round(n * 100) / 100;
-  async function visaEstado() {
-    const anc = await visaAnclas(); if (!anc.length) return null;
-    const A = anc[anc.length - 1], deb = (await visaGastos()).filter(e => cuentaDesde(A, e));
-    const gastado = deb.reduce((x, e) => x + Number(e.monto), 0);
-    return { A, deb, gastado, saldo: r2(A.saldo - gastado) };
-  }
-  // saldo de la VISA justo antes del gasto x, sea cual sea su fecha:
-  // parte del último saldo anotado antes de x y resta lo gastado en el medio;
-  // si no hay ninguno antes, lo calcula hacia atrás desde el primer saldo anotado después (sumando lo gastado en el medio).
-  async function visaSaldoAntes(x) {
-    const anc = await visaAnclas(), ex = await visaGastos();
-    const prev = anc.filter(A => cuentaDesde(A, x));
-    if (prev.length) {
-      const A = prev[prev.length - 1], deb = ex.filter(e => cuentaDesde(A, e) && kx(e) < kx(x));
-      return { A, saldo: r2(A.saldo - deb.reduce((s, e) => s + Number(e.monto), 0)) };
-    }
-    const N = anc.find(A => !cuentaDesde(A, x)); if (!N) return null;
-    const deb = ex.filter(e => !cuentaDesde(N, e) && kx(e) >= kx(x));
-    return { A: N, atras: true, saldo: r2(N.saldo + deb.reduce((s, e) => s + Number(e.monto), 0)) };
-  }
-  // saldo justo antes de un grupo de gastos (para la rendición de gastos sin viaje con VISA)
-  async function visaAntesDe(list) {
-    const x = list.slice().sort((a, b) => kx(a).localeCompare(kx(b)))[0];
-    const r = x && await visaSaldoAntes(x); return r ? r.saldo : null;
-  }
-  // gastos VISA de otros viajes o sin viaje hechos mientras este viaje estaba en curso
-  async function visaAjenos(t) {
-    if (t.saldoIda == null) return [];
-    const ida = { fecha: t.desde, ts: t.saldoIdaTs || 0 }, fin = t.hasta || t.desde, vts = t.saldoVueltaTs || FIN_DIA;
-    return (await DB.all('expenses')).filter(e => e.medio === 'visa' && e.tripId !== t.id && despues(e, ida) && (e.fecha < fin || (e.fecha === fin && (e.created || 0) < vts)));
-  }
-  // filas del detalle del saldo: desde el saldo de partida, cada compra con la VISA y el saldo después
-  async function visaDetalle(partida, debitos, incluidos) {
-    const tr = await DB.all('trips'), inc = new Set(incluidos.map(e => e.id));
-    const ord = debitos.slice().sort((a, b) => (a.fecha + String(a.created || 0).padStart(15, '0')).localeCompare(b.fecha + String(b.created || 0).padStart(15, '0')));
-    let saldo = partida.saldo; const rows = [];
-    for (const e of ord) {
-      const m = Number(e.monto) || 0, t = e.tripId ? tr.find(x => x.id === e.tripId) : null;
-      rows.push({ fecha: e.fecha, concepto: (U.CONCEPTOS.find(x => x[0] === e.concepto) || [, 'Otros'])[1], nota: e.nota || '', viaje: t ? tripName(t) : '',
-        antes: saldo, monto: m, despues: Math.round((saldo - m) * 100) / 100, enEsta: inc.has(e.id),
-        estado: inc.has(e.id) ? 'En esta rendición' : e.rendido ? `Ya rendido ${U.ddmm(e.rendido)}` : 'Sin rendir' });
-      saldo = Math.round((saldo - m) * 100) / 100;
-    }
-    return { desde: partida.txt, fechaPartida: partida.fecha, saldoPartida: partida.saldo, rows };
-  }
-  async function detalleLocal(list) {
-    const L = list.slice().sort((a, b) => kx(a).localeCompare(kx(b))), r = L.length && await visaSaldoAntes(L[0]); if (!r) return null;
-    const ini = kx(L[0]), fin = kx(L[L.length - 1]);
-    const deb = (await visaGastos()).filter(e => kx(e) >= ini && kx(e) <= fin);
-    return visaDetalle({ saldo: r.saldo, fecha: L[0].fecha, txt: r.atras ? `saldo antes del ${U.ddmm(L[0].fecha)}, calculado hacia atrás desde el ${r.A.txt}` : `saldo antes del ${U.ddmm(L[0].fecha)} (desde el ${r.A.txt})` }, deb, L);
-  }
-  async function detalleTrip(t, ex) {
-    if (t.saldoIda == null) return null;
-    const own = ex.filter(e => e.medio === 'visa' && Number(e.monto));
-    return visaDetalle({ saldo: t.saldoIda, fecha: t.desde, txt: `saldo al salir a ${t.localidad || t.motivo || 'viaje'} (${U.ddmm(t.desde)})` }, own.concat(await visaAjenos(t)), own);
-  }
+  // saldo corrido de la VISA: en visa.js
+  const { kx, cuentaDesde, visaAnclas, visaGastos, r2, visaEstado, visaSaldoAntes, visaAntesDe, visaAjenos, visaDetalle, detalleLocal, detalleTrip } = Visa;
   async function visaCard() {
     const st = await visaEstado();
     if (!st) return `<div class="card"><b>💳 Saldo VISA</b><div class="mute small">Todavía no hay ningún saldo anotado. Anotalo al crear un viaje o tocá "Corregir saldo".</div>
@@ -829,7 +754,7 @@
     const abiertas = list.filter(v => U.estadoDe(v) !== 'Resuelto' && v.problema);
     if (abiertas.length) h += `<h3>🟡 Sin terminar <span class="mute small">(${abiertas.length})</span></h3><div class="card"><ul class="list">${abiertas.map(v => `<li data-act="editService" data-id="${v.id}"><div class="grow"><div class="t">${E(v.cliente || 'Sin cliente')} · ${E(v.modelo || v.equipo || '')}</div>
       <div class="s">${U.ddmm(v.fecha)} · ${E(U.estadoDe(v))} · ${E(String(v.problema).slice(0, 70))}</div></div>›</li>`).join('')}</ul></div>
-      <div class="mute small">Si volvés por el mismo problema, abrí la orden y completala: no cargues otra.</div>`;
+      <div class="mute small">Si volvés por el mismo problema otro día, hacé la orden nueva (es otra hoja firmada) y tocá "🔗 Es la continuación": quedan juntas como un solo problema.</div>`;
     const groups = {};
     for (const v of list) (groups[U.periodOf(v.fecha, S.cfg.cierre)] = groups[U.periodOf(v.fecha, S.cfg.cierre)] || []).push(v);
     for (const [k, vs] of Object.entries(groups)) {
@@ -856,14 +781,9 @@
     return BASE_KEYS.map((k, i) => ({ campo: BASE_LBL[k] || k, antes: String(prev[i] || ''), ahora: String(now[i] || '') })).filter(c => c.antes !== c.ahora);
   }
   const baseIcon = v => v.baseOff ? '' : v.basePend ? '⏳📚' : v.baseAt ? '📚' : '';
-  const norm = x => String(x || '').trim().toLowerCase();
-  // busca en el INDICE DE EQUIPOS por modelo o alias → nombres oficiales
-  function oficial(marca, modelo) {
-    const m = norm(modelo); if (!m) return null;
-    const nm = x => norm(x).replace(/[\s\-_.]/g, ''), mm = nm(modelo);
-    const cand = S.indice.filter(e => nm(e.modelo) === mm || String(e.alias || '').split(',').map(nm).includes(mm));
-    return cand.find(e => !marca || norm(e.proveedor) === norm(marca)) || (cand.length === 1 ? cand[0] : null);
-  }
+  // clientes, equipos y modelos: en datos.js
+  Datos.init({ indice: () => S.indice, equipos: () => S.equipos });
+  const { norm, oficial, simp, toks, mismoCliente, codCliente, mismoCli, nombreCli, modeloOf, nsx, mismoEquipo } = Datos;
   async function loadIndice() {
     const x = await DB.get('settings', 'indice'); S.indice = x ? x.value : [];
     const y = await DB.get('settings', 'equipos'); S.equipos = y ? y.value : [];
@@ -884,34 +804,6 @@
   }
 
   // ---------- equipos por cliente (app "Equipos en clientes" + lo ya cargado) ----------
-  const simp = x => norm(x).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
-  const STOP = new Set(['hosp', 'hospital', 'de', 'del', 'la', 'el', 'los', 'las', 'dr', 'dra', 'munic', 'municipal', 'municipalidad', 'lab', 'laboratorio', 'laboratorios',
-    'srl', 'sa', 'sociedad', 'soc', 'hecho', 'interz', 'interzonal', 'gral', 'general', 'agudos', 'servicios', 'fundacion', 'asoc', 'instituto', 'clinica', 'sanatorio', 'centro']);
-  const toks = x => simp(x).split(' ').filter(t => t.length >= 3 && !STOP.has(t));
-  function mismoCliente(a, b) {
-    const A = toks(a), B = toks(b), sa = simp(a), sb = simp(b);
-    if (!sa || !sb) return false;
-    if (sa === sb) return true;
-    return (A.length > 0 && A.every(t => sb.includes(t))) || (B.length > 0 && B.every(t => sa.includes(t)));
-  }
-  // cliente "oficial" (código de cliente de Equipos en clientes) según su nombre o sus otros nombres (clienteAlias)
-  let codMemo = { ref: null, m: new Map() };
-  function codCliente(n) {
-    const s = simp(n); if (!s) return '';
-    if (codMemo.ref !== S.equipos) codMemo = { ref: S.equipos, m: new Map() };
-    if (codMemo.m.has(s)) return codMemo.m.get(s);
-    const cod = e => e.codigoCliente || simp(e.cliente);
-    let r = '';
-    for (const e of S.equipos) if (simp(e.cliente) === s || String(e.clienteAlias || '').split(',').some(a => simp(a) === s)) { r = cod(e); break; }
-    if (!r) for (const e of S.equipos) if (mismoCliente(n, e.cliente)) { r = cod(e); break; }
-    codMemo.m.set(s, r); return r;
-  }
-  // mismo cliente: primero por código (nombre o alias), si no se conoce, por palabras
-  const mismoCli = (a, b) => { const ca = codCliente(a), cb = codCliente(b); return ca && cb ? ca === cb : mismoCliente(a, b); };
-  // nombre con el que Nacho conoce al cliente (el primer alias, si hay)
-  const nombreCli = e => (String(e.clienteAlias || '').split(',')[0] || '').trim() || e.cliente || '';
-  // modelo oficial del INDICE (ej. "AU 700" → "AU DXC 700")
-  const modeloOf = (marca, modelo) => (oficial(marca, modelo) || {}).modelo || modelo || '';
   async function equiposLista() {
     const raw = [];
     const add = (e, src) => {
@@ -1073,6 +965,7 @@
           causa: v.causa || '', tareas: v.tareas || '', piezas: v.piezas || '', tiempoTrabajo: v.tiempoTrabajo || '', traslado: v.traslado || '',
           estado: U.estadoDe(v), etiquetas: v.etiquetas || '', observaciones: v.observaciones || '', anotar: true, actualizacion: !!v.baseNota,
           cambios: cambiosBase(v) };
+        if (v.sigueDe) await comoVisita(v, payload); // otra visita de un problema: actualiza la fila y la nota del original
         const r = await Drive.registro(S.cfg, payload);
         const cur = await DB.get(v._store, v.id); if (!cur) continue;
         if (baseSig(cur) === v.baseSigPend) cur.basePend = false; // si la editaste mientras subía, queda para la próxima
@@ -1088,6 +981,17 @@
     finally { baseBusy = false; paintPill(); }
   }
 
+  // la visita nueva se manda con el ID del problema original: misma fila del HISTORIAL y "Modificación N" en su nota
+  async function comoVisita(v, payload) {
+    const sd = v.sigueDe, r = sd.src === 'hist' ? Object.assign({}, sd.snap || {}) : Object.assign({}, sd.snap || {}, await raizDe(sd) || {});
+    if (sd.snap && sd.snap.estado) r.estado = sd.snap.estado; // estado antes de esta visita
+    const junta = k => [r[k], v[k] && v[k] !== r[k] ? `Visita ${U.ddmm(v.fecha)}: ${v[k]}` : ''].filter(Boolean).join(' | ');
+    const nuevo = { causa: junta('causa'), tareas: junta('tareas'), piezas: junta('piezas'), estado: U.estadoDe(v) };
+    const lbl = { causa: 'Causa', tareas: 'Solución', piezas: 'Repuestos', estado: 'Estado' };
+    Object.assign(payload, nuevo, { id: sd.id, fecha: r.fecha || payload.fecha, problema: r.problema || payload.problema, actualizacion: true,
+      cambios: [{ campo: 'Visita', antes: '', ahora: `${U.ddmm(v.fecha)} (orden ${v.id})` }]
+        .concat(Object.keys(nuevo).map(k => ({ campo: lbl[k], antes: String(r[k] || ''), ahora: String(nuevo[k] || '') })).filter(c => c.antes !== c.ahora)) });
+  }
   async function serviceForm(v, preset = {}) {
     const cl = await clients();
     const opts = clientOptions(cl);
@@ -1115,7 +1019,7 @@
       <label>Medio de traslado</label><div class="seg" id="sTras">${U.TRASLADO_SERVICE.map(x => `<button data-act="pickTras" data-v="${x}" class="${x === v.traslado ? 'on' : ''}">${x}</button>`).join('')}</div>
       <label>Cliente</label><input id="sCli" value="${E(v.cliente || '')}" placeholder="Tocá o tipeá para buscar">
       <label>Localidad</label><input id="sLoc" list="slLoc" value="${E(v.localidad || '')}"><datalist id="slLoc">${cl.map(c => `<option value="${E(c.localidad)}">`).join('')}</datalist>
-      <label>Equipo del cliente</label><select id="sEqSel"></select><div class="mute small" id="sEqHint"></div><div id="sDupBox"></div>
+      <label>Equipo del cliente</label><select id="sEqSel"></select><div class="mute small" id="sEqHint"></div><div id="sDupBox"></div><div id="sSigueBox"></div>
       <div class="grid2"><div><label>Equipo</label><input id="sEq" list="slEq" value="${E(v.equipo || '')}" placeholder="AU700"></div>
       <div><label>Marca / proveedor</label><input id="sMarca" list="slMarca" value="${E(v.marca || '')}"></div>
       <div><label>Modelo</label><input id="sModelo" list="slModelo" value="${E(v.modelo || '')}"></div>
@@ -1186,11 +1090,28 @@
       // aviso de orden parecida (solo en orden nueva)
       const dupHint = async () => {
         const b = box.querySelector('#sDupBox'); if (v.id || !b) return;
+        if (serviceForm.sigue) { b.innerHTML = ''; return; }
         const d = await ordenParecida({ fecha: val('sFecha'), cliente: val('sCli'), modelo: val('sModelo'), serie: val('sSerie') });
         b.innerHTML = d ? `<div class="banner warn small" style="margin-top:8px">⚠️ Ya tenés una orden de <b>${E(d.cliente)}${d.modelo ? ' · ' + E(d.modelo) : ''}</b> del ${U.ddmm(d.fecha)}${U.estadoDe(d) !== 'Resuelto' ? ' sin terminar' : ''}. <a href="#" data-act="editService" data-id="${d.id}">Abrir esa</a> para completarla en vez de crear otra.</div>` : '';
       };
-      for (const id of ['sCli', 'sModelo', 'sSerie', 'sFecha', 'sEqSel']) box.querySelector('#' + id).addEventListener('change', dupHint);
-      dupHint();
+      // ¿es otra visita de un problema abierto? (v26)
+      serviceForm.sigue = v.sigueDe || null;
+      const sigueHint = async () => {
+        const b = box.querySelector('#sSigueBox'); if (!b) return;
+        const sd = serviceForm.sigue;
+        if (sd) {
+          const r = await raizDe(sd) || {};
+          b.innerHTML = `<div class="banner ok small" style="margin-top:8px">🔗 Es otra visita del problema del ${E(r.fecha ? U.ddmm(r.fecha) : '')}${r.problema ? ': "' + E(String(r.problema).slice(0, 70)) + '"' : ''}. En Problemas y en BASE COMUN queda todo junto, como un solo problema. <a href="#" data-act="sigueQuitar">Quitar</a></div>`;
+          dupHint(); return;
+        }
+        const L = await abiertosDe({ id: v.id, cliente: val('sCli'), marca: val('sMarca'), modelo: val('sModelo'), serie: val('sSerie'), equipo: val('sEq') });
+        b.innerHTML = L.length ? `<div class="card" style="margin-top:8px"><b>🟡 Problemas abiertos de este equipo</b><div class="mute small">Si volviste por uno de estos, tocá "Es la continuación": esta orden queda como otra visita del mismo problema (no se abre otro).</div>
+          ${L.slice(0, 5).map(p => `<div style="margin-top:8px"><div class="small">${E(p.fecha ? U.ddmm(p.fecha) : '')} · ${E(p.estado || '')} · ${E(String(p.problema || '').slice(0, 80))}</div>
+          <button class="btn ghost" style="margin-top:4px" data-act="sigueSet" data-id="${E(p.id)}" data-src="${p.src}">🔗 Es la continuación de este</button></div>`).join('')}</div>` : '';
+      };
+      serviceForm.sigueHint = sigueHint;
+      for (const id of ['sCli', 'sModelo', 'sSerie', 'sFecha', 'sEqSel']) { box.querySelector('#' + id).addEventListener('change', dupHint); box.querySelector('#' + id).addEventListener('change', sigueHint); }
+      dupHint(); sigueHint();
       box.querySelector('#sFecha').onchange = () => {
         const f = val('sFecha'), sel = box.querySelector('#sTrip'), keep = val('sTrip'), t = tr.find(x => x.id === keep);
         const nuevo = t && tripCubre(t, f) ? keep : ((tripDeFecha(tr, f) || {}).id || (v.id ? keep : ''));
@@ -1215,6 +1136,32 @@
     });
     serviceForm.existing = existing;
   }
+  // ---------- visitas de un mismo problema (v26) ----------
+  // mismo equipo: por N° de serie si los dos lo tienen; si no, por modelo oficial
+  // problemas abiertos (cualquier fecha) del mismo cliente y equipo, para enganchar la visita nueva
+  async function abiertosDe(f) {
+    if (!f.cliente) return [];
+    return (await problemItems()).filter(p => p.id !== f.id && !p.sigueDe && !resuelto(p) && mismoCli(p.cliente, f.cliente) && mismoEquipo(p, f))
+      .sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''));
+  }
+  // problema original (raíz) al que se engancha una visita
+  async function raizDe(sd) {
+    if (!sd) return null;
+    if (sd.src === 'service') return await DB.get('services', sd.id);
+    if (sd.src === 'problema') return await DB.get('problemas', sd.id);
+    return S.hist.find(h => h.id === sd.id) || sd.snap || null;
+  }
+  // al resolver en la visita nueva, el original queda igual en el celu (sin volver a mandarse: la visita actualiza su fila)
+  async function cerrarRaiz(v) {
+    const sd = v.sigueDe; if (!sd || sd.src === 'hist') return;
+    const store = sd.src === 'service' ? 'services' : 'problemas', r = await DB.get(store, sd.id); if (!r) return;
+    const est = U.estadoDe(v);
+    if (est === r.estado && r.ultimaVisita === v.id) return;
+    const sinPend = !r.basePend;
+    Object.assign(r, { estado: est, solucion: est === 'Resuelto' ? 'SI' : 'NO', ultimaVisita: v.id, ultimaVisitaFecha: v.fecha });
+    if (sinPend && r.baseSig) { r.baseSig = baseSig(r); r.basePend = false; }
+    await DB.put(store, r);
+  }
   // ¿ya hay una orden del mismo cliente y equipo esa fecha o en la semana anterior sin terminar?
   async function ordenParecida(f) {
     if (!f.cliente || !f.fecha) return null;
@@ -1234,7 +1181,12 @@
       observaciones: val('sObs'), estado, solucion: estado === 'Resuelto' ? 'SI' : 'NO', piezas: val('sPie'), etiquetas: val('sEtq'),
       tiempoTrabajo: val('sTT'), tiempoViaje: traslado === 'Asistencia virtual' ? '' : val('sTV') });
     if (!v.fecha) return toast('Poné la fecha');
-    if (!id) {
+    if (serviceForm.sigue) {
+      const sd = serviceForm.sigue, r = (v.sigueDe && v.sigueDe.id === sd.id && v.sigueDe.snap) || await raizDe(sd) || {};
+      v.sigueDe = { id: sd.id, src: sd.src, fecha: r.fecha || sd.fecha || '', snap: { id: r.id, fecha: r.fecha, problema: r.problema, cliente: r.cliente, proveedor: r.proveedor || r.marca, modelo: r.modelo, serie: r.serie, causa: r.causa, tareas: r.tareas, piezas: r.piezas, estado: r.estado } };
+      if (!v.problema && r.problema) v.problema = r.problema; // el síntoma es el del problema original
+    } else delete v.sigueDe;
+    if (!id && !v.sigueDe) {
       const d = await ordenParecida(v);
       if (d && !ask(`Ya tenés una orden de ${d.cliente}${d.modelo || d.equipo ? ' · ' + (d.modelo || d.equipo) : ''} del ${U.ddmm(d.fecha)}${d.problema ? ' ("' + String(d.problema).slice(0, 50) + '")' : ''}.\n\nAceptar = guardar esta como orden NUEVA.\nCancelar = no guardar (abrí la otra desde el aviso amarillo y completala).`)) return;
     }
@@ -1251,6 +1203,7 @@
     if (ck.length) { v.check = {}; ck.forEach(i => { v.check[i.dataset.k] = i.checked; }); }
     const hadPhotos = (serviceForm.existing || []).length + pendingPhotos.length > 0;
     await DB.put('services', v);
+    await cerrarRaiz(v);
     await storePhotos('service', v.id);
     closeSheet(); toast(hadPhotos ? 'Orden guardada ✓' : '⚠️ Guardada sin foto de la hoja firmada', 3500);
     if (opt.thenDay && !v.tripId) { // viaje para la rendición, armado con la orden
@@ -1307,6 +1260,12 @@
     for (const h of S.hist) if (h.problema && !anulada(h)) out.set(h.id, Object.assign({ src: 'hist', marca: h.proveedor }, h));
     for (const v of await DB.all('services')) if (v.problema) out.set(v.id, Object.assign({}, v, { src: 'service', estado: U.estadoDe(v) }));
     for (const p of await DB.all('problemas')) out.set(p.id, Object.assign({}, p, { src: 'problema' }));
+    // otras visitas del mismo problema: van dentro del original (una sola fila)
+    for (const p of [...out.values()].filter(x => x.sigueDe).sort((a, b) => (a.fecha || '').localeCompare(b.fecha || ''))) {
+      const r = out.get(p.sigueDe.id); if (!r) continue;
+      r.visitas = (r.visitas || []).concat([{ id: p.id, fecha: p.fecha, estado: p.estado }]);
+      r.estado = p.estado; out.delete(p.id);
+    }
     return [...out.values()].sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''));
   }
   function problemListHTML() {
@@ -1316,7 +1275,7 @@
     if (!L.length) return '<div class="empty">No hay problemas para mostrar con este filtro.</div>';
     return `<div class="card"><ul class="list">${L.map(p => `<li class="${resuelto(p) ? 'pok' : 'ppend'}" data-act="openProblema" data-src="${p.src}" data-id="${E(p.id)}">
       <div class="grow"><div class="t">${resuelto(p) ? '🟢' : '🟡'} ${E([p.modelo || p.equipo, p.cliente].filter(Boolean).join(' · ') || 'Sin equipo')}</div>
-      <div class="s">${E(/^\d{4}-\d\d-\d\d$/.test(p.fecha || '') ? U.ddmm(p.fecha) : (p.fecha || ''))} · ${E(p.estado || '')}${p.codigoError ? ' · ' + E(p.codigoError) : ''} · ${E(String(p.problema).slice(0, 90))}</div></div>›</li>`).join('')}</ul></div>`;
+      <div class="s">${E(/^\d{4}-\d\d-\d\d$/.test(p.fecha || '') ? U.ddmm(p.fecha) : (p.fecha || ''))} · ${E(p.estado || '')}${p.visitas ? ` · 🔗 ${p.visitas.length + 1} visitas (última ${E(U.ddmm(p.visitas[p.visitas.length - 1].fecha))})` : ''}${p.codigoError ? ' · ' + E(p.codigoError) : ''} · ${E(String(p.problema).slice(0, 90))}</div></div>›</li>`).join('')}</ul></div>`;
   }
   async function viewProblemas() {
     S.pItems = await problemItems();
@@ -1566,7 +1525,7 @@
       <button class="btn" data-act="importViajes">🧳 Importar viajes de service (2025–2026)</button>` : ''}</div></div>`;
     h += `<h2>Copia de seguridad</h2><div class="card"><div class="mute small">Todo se guarda en este celu. Además de Drive, podés bajar una copia de tus datos (sin fotos) o restaurarla en otro celu.</div>
       <div class="btns two"><button class="btn" data-act="exportJson">⬇️ Exportar datos</button><button class="btn" data-act="importJson">⬆️ Restaurar</button></div></div>
-      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v25 · funciona sin internet</div>`;
+      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v26 · funciona sin internet</div>`;
     return h;
   }
   async function importViajes() {
@@ -1796,6 +1755,13 @@
     newService: el => serviceForm(null, { fecha: el.dataset.fecha || U.today(), tripId: el.dataset.trip || null }),
     editService: async el => { currentRefId = el.dataset.id; serviceForm(await DB.get('services', el.dataset.id)); },
     saveService: el => saveService(el.dataset.id),
+    sigueSet: async el => {
+      serviceForm.sigue = { id: el.dataset.id, src: el.dataset.src };
+      const r = await raizDe(serviceForm.sigue) || {};
+      for (const [fid, k] of [['sProb', 'problema'], ['sCod', 'codigoError']]) { const f = document.getElementById(fid); if (f && !f.value && r[k]) f.value = r[k]; }
+      serviceForm.sigueHint && serviceForm.sigueHint();
+    },
+    sigueQuitar: () => { serviceForm.sigue = null; serviceForm.sigueHint && serviceForm.sigueHint(); },
     svcDay: el => { if (!val('sLoc')) return toast('Poné la localidad'); return saveService(el.dataset.id, { thenDay: true }); },
     avisoYaz: async el => { const v = await DB.get('services', el.dataset.id); if (v) avisoYazSheet(v); },
     avisoYazGo: async el => {
@@ -1805,7 +1771,7 @@
       v.avisoYaz = U.today(); await DB.put('services', v); closeSheet(); toast('Listo ✓ Quedó anotado que le avisaste'); render();
     },
     delService: async el => {
-      const v = await DB.get('services', el.dataset.id); const enBase = v && (v.baseAt || v.baseSig);
+      const v = await DB.get('services', el.dataset.id); const enBase = v && !v.sigueDe && (v.baseAt || v.baseSig); // una visita enganchada no tiene fila propia
       if (!ask(enBase ? '¿Borrar esta orden de service?\n\nYa estaba en BASE COMUN: su fila del HISTORIAL queda marcada como "Anulada" y deja de aparecer en Problemas.' : '¿Borrar esta orden de service?')) return;
       await DB.del('services', el.dataset.id); if (enBase) await anularEnBase(el.dataset.id, 'orden borrada'); for (const p of (await photosOf(el.dataset.id)).concat(await photosOf('rem:' + el.dataset.id))) if (!p.synced) await DB.del('photos', p.id); closeSheet(); render(); },
     addPhoto: async el => { const got = await pickPhotos(!!el.dataset.cam); (el.dataset.r ? pendingRemitos : pendingPhotos).push(...got); refreshThumbs(el.dataset.r); },
