@@ -149,6 +149,14 @@
       return { folder: `${root}${P.key} ${P.mesFin}/Viajes/${U.safe(t.desde + ' ' + (t.localidad || '') + ' - ' + (t.motivo || ''))}`,
         name: U.safe(`${x.fecha} ${conc} ${x.monto} ${x.medio === 'visa' ? 'VISA' : 'personal'} ${p.id.slice(-4)}`) + '.jpg' };
     }
+    if (p.kind === 'wa') {
+      const w = p.wa || {}; const f = (w.fechaMsg || '').slice(0, 10) || U.today();
+      const P = U.periodRange(U.periodOf(f, S.cfg.cierre), S.cfg.cierre);
+      const t = p.blob && p.blob.type || '';
+      const ext = ((p.nombre || '').match(/\.[a-z0-9]{2,5}$/i) || [''])[0] || (t.startsWith('text') ? '.txt' : /ogg|opus/.test(t) ? '.opus' : t.startsWith('image') ? '.jpg' : t.startsWith('audio') ? '.m4a' : t.startsWith('video') ? '.mp4' : t.includes('pdf') ? '.pdf' : '.bin');
+      return { folder: `${P.key} ${P.mesFin}/WhatsApp/${U.safe(w.cliente || 'Sin cliente')}`,
+        name: U.safe(`${f} ${(w.fechaMsg || '').slice(11, 16).replace(':', '.')} ${w.modelo || ''} ${w.quien || ''} ${p.id.slice(-4)}`.replace(/\s+/g, ' ').trim()) + ext };
+    }
     return null;
   }
   async function backupData() {
@@ -962,6 +970,75 @@
     fill();
     return fill;
   }
+  // ---------- Compartir → Pharmapp (v28): mensajes, audios y fotos de WhatsApp pegados a un cliente/equipo/orden ----------
+  const INBOX = 'pharmapp-compartido';
+  const SCRIPT_V = 9; // versión del Apps Script que genera esta app (drive.js, acción ping)
+  async function leerCompartido(id) {
+    if (!('caches' in window)) return null;
+    const c = await caches.open(INBOX);
+    const m = await c.match(`./__compartido/${id}/meta`); if (!m) return null;
+    const meta = await m.json(); meta.blobs = [];
+    for (const f of meta.files || []) { const r = await c.match(`./__compartido/${id}/${f.i}`); if (r) meta.blobs.push({ blob: await r.blob(), name: f.name || `archivo ${f.i + 1}`, type: f.type }); }
+    return meta;
+  }
+  async function borrarCompartido(id) {
+    const c = await caches.open(INBOX);
+    for (const k of await c.keys()) if (!id || k.url.includes(`/__compartido/${id}/`)) await c.delete(k);
+  }
+  async function compartidosPendientes() {
+    if (!('caches' in window)) return [];
+    const c = await caches.open(INBOX);
+    return (await c.keys()).map(k => (k.url.match(/__compartido\/([^/]+)\/meta$/) || [])[1]).filter(Boolean);
+  }
+  const ahoraLocal = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
+  const kb = n => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+  async function abrirCompartido(id) {
+    const meta = typeof id === 'object' ? id : await leerCompartido(id);
+    if (!meta) return toast('No encontré lo compartido (probá compartirlo de nuevo)', 4000);
+    S.waId = id; S.waMeta = meta;
+    const texto = [meta.title, meta.text, meta.url].filter(Boolean).join('\n');
+    openSheet('💬 Guardar lo compartido', `
+      <div class="mute small">WhatsApp no manda la fecha, la hora ni quién lo escribió: completalo si lo sabés. Se guarda en tu Drive (carpeta del mes → WhatsApp → cliente).</div>
+      ${meta.blobs.length ? `<div class="card">${meta.blobs.map(b => `<div>📎 ${E(b.name)} <span class="mute small">${kb(b.blob.size)}</span></div>`).join('')}</div>` : ''}
+      <label>Texto</label><textarea id="wTxt" placeholder="(sin texto)">${E(texto)}</textarea>
+      <div class="grid2"><div><label>Fecha y hora del mensaje</label><input type="datetime-local" id="wFecha" value="${ahoraLocal()}"></div>
+      <div><label>¿Quién lo mandó?</label><input id="wQuien" placeholder="Ej.: Walter"></div></div>
+      <label>Cliente</label><input id="wCli" placeholder="Tocá o tipeá para buscar">
+      <input type="hidden" id="wLoc"><input type="hidden" id="wMarca">
+      <label>Equipo</label><select id="wEqSel"></select><div class="mute small" id="wEqHint"></div>
+      <div class="grid2"><div><label>Modelo</label><input id="wModelo"></div><div><label>Nº de serie</label><input id="wSerie"></div></div>
+      <label>Pegarlo a una orden o problema (opcional)</label><select id="wRef"><option value="">— ninguno: solo cliente y equipo —</option></select>
+      <div class="btns two"><button class="btn pri big" data-act="waSave">Guardar</button><button class="btn" data-act="waDiscard">Descartar</button></div>`, box => {
+      clientPicker(box, 'wCli', { loc: 'wLoc' });
+      wireEquipos(box, { sel: 'wEqSel', hint: 'wEqHint', cli: 'wCli', loc: 'wLoc', marca: 'wMarca', modelo: 'wModelo', serie: 'wSerie' });
+      const refs = async () => {
+        const cli = val('wCli'), sel = box.querySelector('#wRef'); if (!cli) return;
+        const L = (await DB.all('services')).map(v => ({ id: v.id, fecha: v.fecha, txt: `Orden ${U.ddmm(v.fecha)} · ${v.modelo || v.equipo || ''} · ${(v.problema || v.tareas || '').slice(0, 40)}`, cliente: v.cliente }))
+          .concat((await DB.all('problemas')).map(p => ({ id: p.id, fecha: p.fecha, txt: `Problema ${U.ddmm(p.fecha)} · ${p.modelo || ''} · ${(p.problema || '').slice(0, 40)}`, cliente: p.cliente })))
+          .filter(x => x.cliente && mismoCli(x.cliente, cli)).sort((a, b) => (b.fecha || '').localeCompare(a.fecha || '')).slice(0, 15);
+        const ant = sel.value;
+        sel.innerHTML = '<option value="">— ninguno: solo cliente y equipo —</option>' + L.map(x => `<option value="${E(x.id)}" ${x.id === ant ? 'selected' : ''}>${E(x.txt)}</option>`).join('');
+      };
+      box.querySelector('#wCli').addEventListener('change', refs);
+    });
+  }
+  async function guardarCompartido() {
+    const meta = S.waMeta; if (!meta) return;
+    if (!val('wCli') && !ask('No elegiste cliente. ¿Guardar igual en "Sin cliente"?')) return;
+    const w = { cliente: val('wCli'), localidad: val('wLoc'), marca: val('wMarca'), modelo: val('wModelo'), serie: val('wSerie'), fechaMsg: val('wFecha'), quien: val('wQuien'), ref: val('wRef'), origen: 'whatsapp' };
+    w.serie = await serieOficial(w);
+    const txt = document.getElementById('wTxt').value.trim();
+    const items = meta.blobs.map(b => ({ blob: b.blob, nombre: b.name }));
+    if (txt) {
+      const cab = `Compartido a Pharmapp · ${w.fechaMsg.replace('T', ' ')}${w.quien ? ' · de ' + w.quien : ''}\nCliente: ${w.cliente || '-'}${w.modelo ? ' · Equipo: ' + w.modelo : ''}${w.serie ? ' NS ' + w.serie : ''}${w.ref ? ' · Ref: ' + w.ref : ''}\n\n`;
+      items.unshift({ blob: new Blob([cab + txt], { type: 'text/plain;charset=utf-8' }), nombre: 'mensaje.txt' });
+    }
+    if (!items.length) return toast('No hay nada para guardar');
+    for (const it of items) await DB.put('photos', { id: DB.id(), kind: 'wa', refId: 'wa:' + (w.ref || ''), blob: it.blob, nombre: it.nombre, wa: w, texto: it.nombre === 'mensaje.txt' ? txt : '', created: Date.now(), synced: false });
+    if (meta.id) await borrarCompartido(meta.id); S.waMeta = null;
+    closeSheet(); toast(`💬 Guardado (${items.length})${Drive.configured(S.cfg) ? ': se sube a Drive' : ''}`); syncSoon(500);
+    const otros = await compartidosPendientes(); if (otros.length) setTimeout(() => abrirCompartido(otros[0]), 800);
+  }
   let baseBusy = false;
   // anota para anular en BASE COMUN algo que ya se había mandado
   async function anularEnBase(id, motivo) {
@@ -1028,6 +1105,7 @@
     const uniq = k => [...new Set(all.map(x => x[k]).filter(Boolean))];
     const tr = await trips();
     v = v || Object.assign({ fecha: U.today(), tipo: '', estado: 'Resuelto' }, preset);
+    const waN = v.id ? (await photosOf('wa:' + v.id)).length : 0;
     if (!v.id && !v.tripId) { const tf = tripDeFecha(tr, v.fecha); if (tf) v.tripId = tf.id; }
     if (!v.id && v.tripId) { const t = tr.find(x => x.id === v.tripId); if (t) { v.cliente = v.cliente || t.cliente || ''; v.localidad = v.localidad || t.localidad || ''; } }
     const existing = v.id ? await photosOf(v.id) : [];
@@ -1048,7 +1126,7 @@
       <label>Medio de traslado</label><div class="seg" id="sTras">${U.TRASLADO_SERVICE.map(x => `<button data-act="pickTras" data-v="${x}" class="${x === v.traslado ? 'on' : ''}">${x}</button>`).join('')}</div>
       <label>Cliente</label><input id="sCli" value="${E(v.cliente || '')}" placeholder="Tocá o tipeá para buscar">
       <label>Localidad</label><input id="sLoc" list="slLoc" value="${E(v.localidad || '')}"><datalist id="slLoc">${cl.map(c => `<option value="${E(c.localidad)}">`).join('')}</datalist>
-      <label>Equipo del cliente</label><select id="sEqSel"></select><div class="mute small" id="sEqHint"></div><div id="sDupBox"></div><div id="sSigueBox"></div>
+      <label>Equipo del cliente</label><select id="sEqSel"></select><div class="mute small" id="sEqHint"></div><div id="sDupBox"></div><div id="sSigueBox"></div>${waN ? `<div class="mute small">💬 ${waN} mensaje(s)/archivo(s) de WhatsApp pegados a esta orden</div>` : ''}
       <div class="grid2"><div><label>Equipo</label><input id="sEq" list="slEq" value="${E(v.equipo || '')}" placeholder="AU700"></div>
       <div><label>Marca / proveedor</label><input id="sMarca" list="slMarca" value="${E(v.marca || '')}"></div>
       <div><label>Modelo</label><input id="sModelo" list="slModelo" value="${E(v.modelo || '')}"></div>
@@ -1541,7 +1619,8 @@
       <div class="btns"><button class="btn pri" data-act="saveCfg">Guardar ajustes</button><button class="btn" data-act="checkFeriados">📅 Buscar feriados nacionales ahora</button></div></div>`;
     h += `<h2>Respaldo en Google Drive</h2><div class="card">
       ${Drive.configured(c) ? `<div class="banner ${st.lastError ? 'bad' : 'ok'}">${st.lastError ? '⚠️ ' + E(st.lastError) : '✅ Conectado.'} Fotos en cola: ${st.pending}.</div>
-        <div class="btns two"><button class="btn pri" data-act="syncNow">Subir ahora</button><button class="btn" data-act="testDrive">Probar conexión</button></div>`
+        <div class="btns two"><button class="btn pri" data-act="syncNow">Subir ahora</button><button class="btn" data-act="testDrive">Probar conexión</button></div>
+        <div class="mute small" style="margin-top:8px">💬 Para guardar mensajes o audios de WhatsApp: en WhatsApp mantené apretado el mensaje → Compartir → Pharmapp. O cargalos acá:</div><div class="btns two"><button class="btn" data-act="waTexto">💬 Pegar un texto</button><button class="btn" data-act="waManual">📎 Elegir audio o archivo</button></div>`
         : `<div class="mute">Las fotos se guardan en el celu y, cuando hay internet, se suben solas a una carpeta "Pharmapp" de tu Drive, ordenadas por mes. Se configura una sola vez.</div>`}
       <div class="btns"><button class="btn" data-act="driveSetup">${Drive.configured(c) ? 'Ver configuración' : '⚙️ Configurar Drive'}</button></div></div>`;
     const bp = (await DB.all('services')).filter(v => v.basePend && !v.baseOff).length + (await DB.all('problemas')).filter(v => v.basePend).length;
@@ -1556,7 +1635,7 @@
       <button class="btn" data-act="importViajes">🧳 Importar viajes de service (2025–2026)</button>` : ''}</div></div>`;
     h += `<h2>Copia de seguridad</h2><div class="card"><div class="mute small">Todo se guarda en este celu. Además de Drive, podés bajar una copia de tus datos (sin fotos) o restaurarla en otro celu.</div>
       <div class="btns two"><button class="btn" data-act="exportJson">⬇️ Exportar datos</button><button class="btn" data-act="importJson">⬆️ Restaurar</button></div></div>
-      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v27 · funciona sin internet</div>`;
+      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v28 · funciona sin internet</div>`;
     return h;
   }
   async function importViajes() {
@@ -1922,7 +2001,20 @@
       }
     },
     syncNow: () => { if (!navigator.onLine) return toast('Sin internet'); Drive.sync(S.cfg, describePhoto, backupData).then(render); },
-    testDrive: async () => { try { await Drive.call(S.cfg, { action: 'ping' }); toast('✅ Conexión OK'); } catch (e) { toast('Error: ' + e.message, 5000); } },
+    testDrive: async () => {
+      try {
+        const r = await Drive.call(S.cfg, { action: 'ping' }); const v = Number(r && r.v) || 0;
+        toast(v >= SCRIPT_V ? `✅ Conexión OK · script v${v} (al día)` : `✅ Conexión OK, pero el script es v${v || '?'} y hay una v${SCRIPT_V}: actualizalo en Más → Configurar Drive`, 6000);
+      } catch (e) { toast('Error: ' + e.message, 5000); }
+    },
+    waSave: () => guardarCompartido(),
+    waManual: () => {
+      const inp = document.createElement('input'); inp.type = 'file'; inp.multiple = true; inp.accept = 'audio/*,image/*,video/*,text/*,application/pdf,.opus,.ogg,.m4a';
+      inp.onchange = () => abrirCompartido({ id: null, title: '', text: '', url: '', files: [], blobs: [...inp.files].map(f => ({ blob: f, name: f.name, type: f.type })) });
+      inp.click();
+    },
+    waTexto: () => abrirCompartido({ id: null, title: '', text: '', url: '', files: [], blobs: [] }),
+    waDiscard: async () => { if (!ask('¿Descartar lo compartido?')) return; if (S.waMeta && S.waMeta.id) await borrarCompartido(S.waMeta.id); S.waMeta = null; closeSheet(); toast('Descartado'); },
     exportJson: async () => downloadBlob(new Blob([JSON.stringify(await backupData(), null, 1)], { type: 'application/json' }), `pharmapp-datos-${U.today()}.json`),
     importJson: () => {
       const inp = $('#fileJson'); inp.value = '';
@@ -1978,6 +2070,13 @@
       navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadCtrl && !S.reloaded) { S.reloaded = true; location.reload(); } });
     }
     await render();
+    try {
+      const qs = new URLSearchParams(location.search).get('compartido');
+      if (qs) history.replaceState(null, '', location.pathname);
+      const ids = await compartidosPendientes();
+      const id = qs && ids.includes(qs) ? qs : ids[0];
+      if (id) setTimeout(() => abrirCompartido(id), 400); else if (qs) toast('No llegó nada para guardar (probá compartirlo de nuevo)', 4000);
+    } catch (e) { console.warn(e); }
     syncSoon(2000);
     setTimeout(() => checkFeriados(false), 3000);
     window.addEventListener('online', () => checkFeriados(false));
