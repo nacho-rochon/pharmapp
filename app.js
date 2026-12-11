@@ -783,7 +783,7 @@
   const baseIcon = v => v.baseOff ? '' : v.basePend ? '⏳📚' : v.baseAt ? '📚' : '';
   // clientes, equipos y modelos: en datos.js
   Datos.init({ indice: () => S.indice, equipos: () => S.equipos });
-  const { norm, oficial, simp, toks, mismoCliente, codCliente, mismoCli, nombreCli, modeloOf, nsx, mismoEquipo } = Datos;
+  const { norm, oficial, simp, toks, mismoCliente, codCliente, mismoCli, nombreCli, modeloOf, nsx, nsz, serieParecida, mismoEquipo } = Datos;
   async function loadIndice() {
     const x = await DB.get('settings', 'indice'); S.indice = x ? x.value : [];
     const y = await DB.get('settings', 'equipos'); S.equipos = y ? y.value : [];
@@ -804,6 +804,7 @@
   }
 
   // ---------- equipos por cliente (app "Equipos en clientes" + lo ya cargado) ----------
+  const retirado = e => /retirad|baja/i.test(e.estado || '');
   async function equiposLista() {
     const raw = [];
     const add = (e, src) => {
@@ -811,20 +812,48 @@
       const marca = e.proveedor || e.marca || '';
       raw.push({ cliente: src === 'app' ? nombreCli(e) : (e.cliente || ''), localidad: e.localidad || '', marca, modelo: modeloOf(marca, e.modelo), serie: e.serie || '', estado: e.estado || '', src });
     };
-    for (const e of S.equipos) add(e, 'app');
+    const ret = [];
+    for (const e of S.equipos) if (retirado(e)) add(e, 'ret'); else add(e, 'app');
     for (const v of await DB.all('services')) add(v, 'service');
     for (const p of await DB.all('problemas')) add(p, 'problema');
     for (const h of S.hist) if (!anulada(h)) add(h, 'hist');
-    // sin repetidos: mismo N° de serie = uno; sin N° de serie se junta con el del mismo modelo y mismo cliente (aunque esté escrito distinto)
-    const ns = x => simp(x).replace(/ /g, '');
+    for (let i = raw.length - 1; i >= 0; i--) if (raw[i].src === 'ret') ret.push(raw.splice(i, 1)[0]);
+    // sin repetidos: misma serie (sin signos ni ceros adelante) = uno; serie acortada (final o principio de otra) del mismo cliente y modelo = uno, gana la completa;
+    // sin N° de serie se junta con el del mismo modelo y mismo cliente (aunque esté escrito distinto)
+    const mismoCM = (x, e) => nsx(x.modelo) === nsx(e.modelo) && (!e.cliente || !x.cliente || mismoCli(x.cliente, e.cliente));
     const out = [];
     for (const e of raw.filter(x => x.serie).concat(raw.filter(x => !x.serie))) {
-      const igual = e.serie ? out.find(x => ns(x.serie) === ns(e.serie))
-        : out.find(x => ns(x.modelo) === ns(e.modelo) && (!e.cliente || !x.cliente || mismoCli(x.cliente, e.cliente)));
-      if (igual) { for (const k of ['localidad', 'marca', 'cliente']) if (!igual[k] && e[k]) igual[k] = e[k]; continue; }
+      const igual = e.serie ? (out.find(x => x.serie && nsz(x.serie) === nsz(e.serie)) || out.find(x => x.serie && serieParecida(x.serie, e.serie) && mismoCM(x, e)))
+        : out.find(x => mismoCM(x, e));
+      if (igual) {
+        if (e.serie && igual.src !== 'app' && nsz(e.serie).length > nsz(igual.serie).length) igual.serie = e.serie;
+        for (const k of ['localidad', 'marca', 'cliente']) if (!igual[k] && e[k]) igual[k] = e[k];
+        continue;
+      }
       out.push(e);
     }
-    return out;
+    // los retirados (estado "Retirado" en Equipos en clientes) no se ofrecen, ni lo cargado con esa serie
+    const esRet = e => ret.some(r => mismoCM(r, e) && (!r.serie || !e.serie || serieParecida(r.serie, e.serie)));
+    return out.filter(e => !esRet(e));
+  }
+  // serie acortada o mal escrita → la completa (la de Equipos en clientes, o la más larga conocida del mismo cliente y modelo)
+  async function serieOficial(v, all) {
+    if (!v.serie || !v.cliente) return v.serie || '';
+    all = all || await equiposLista();
+    const mod = nsx(modeloOf(v.marca || v.proveedor, v.modelo));
+    const m = all.find(e => e.serie && nsx(e.serie) !== nsx(v.serie) && serieParecida(e.serie, v.serie) && nsx(e.modelo) === mod && mismoCli(e.cliente, v.cliente));
+    return m && nsx(m.serie).length >= nsx(v.serie).length ? m.serie : v.serie;
+  }
+  // al abrir la app: corrige las series cortas de órdenes y problemas guardados (y si ya estaban en BASE COMUN, manda la corrección)
+  async function corregirSeries() {
+    const all = await equiposLista(); let n = 0;
+    for (const st of ['services', 'problemas']) for (const v of await DB.all(st)) {
+      const s = await serieOficial(v, all); if (!v.serie || s === v.serie) continue;
+      v.serie = s; n++;
+      if ((v.baseAt || v.basePend) && !v.baseOff && baseSig(v) !== v.baseSig) { v.basePend = true; v.baseSigPend = baseSig(v); }
+      await DB.put(st, v);
+    }
+    return n;
   }
   async function equiposDe(cli, loc) {
     const all = await equiposLista();
@@ -1195,6 +1224,7 @@
     if (quiere && (!v.problema || !conSol)) {
       if (!ask('Para guardarlo en BASE COMUN hace falta al menos el síntoma (y la solución si está resuelto).\n\n¿Guardar la orden igual, sin mandarla a BASE COMUN por ahora?')) return;
     }
+    v.serie = await serieOficial(v);
     v.baseOff = !quiere;
     const listo = quiere && v.problema && conSol;
     if (listo && baseSig(v) !== v.baseSig) { v.basePend = true; v.baseSigPend = baseSig(v); }
@@ -1333,6 +1363,7 @@
     if (!p.problema) return toast('Escribí el síntoma o problema');
     if (p.estado === 'Resuelto' && !p.tareas) return toast('Para marcarlo resuelto, escribí la solución');
     const o = oficial(p.marca, p.modelo); if (o) { p.marca = o.proveedor; p.modelo = o.modelo; }
+    p.serie = await serieOficial(p);
     if (baseSig(p) !== p.baseSig) { p.basePend = true; p.baseSigPend = baseSig(p); }
     await DB.put('problemas', p);
     closeSheet(); toast(p.estado === 'Resuelto' ? '🟢 Guardado como resuelto' : '🟡 Guardado como pendiente'); syncSoon(300); render();
@@ -1525,7 +1556,7 @@
       <button class="btn" data-act="importViajes">🧳 Importar viajes de service (2025–2026)</button>` : ''}</div></div>`;
     h += `<h2>Copia de seguridad</h2><div class="card"><div class="mute small">Todo se guarda en este celu. Además de Drive, podés bajar una copia de tus datos (sin fotos) o restaurarla en otro celu.</div>
       <div class="btns two"><button class="btn" data-act="exportJson">⬇️ Exportar datos</button><button class="btn" data-act="importJson">⬆️ Restaurar</button></div></div>
-      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v26 · funciona sin internet</div>`;
+      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v27 · funciona sin internet</div>`;
     return h;
   }
   async function importViajes() {
@@ -1938,6 +1969,7 @@
     Drive.onChange(paintPill);
     await loadIndice();
     await loadHist();
+    try { const n = await corregirSeries(); if (n) setTimeout(() => toast(`Corregí ${n} N° de serie acortado(s) al completo`, 4000), 1500); } catch (e) { console.warn(e); }
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     if ('serviceWorker' in navigator && location.protocol !== 'file:') {
       const hadCtrl = !!navigator.serviceWorker.controller;

@@ -1,4 +1,4 @@
-// Pharmapp – datos de clientes, equipos y modelos (separado de app.js en v26).
+// Pharmapp – datos de clientes, equipos y modelos (separado de app.js en v26; series parecidas en v27).
 // Reglas únicas para saber si dos nombres son el mismo cliente o el mismo equipo, y el nombre oficial del modelo.
 // app.js le pasa con Datos.init cómo leer el INDICE DE EQUIPOS y la lista de "Equipos en clientes".
 const Datos = (() => {
@@ -40,8 +40,17 @@ const Datos = (() => {
   // modelo oficial del INDICE (ej. "AU 700" → "AU DXC 700")
   const modeloOf = (marca, modelo) => (oficial(marca, modelo) || {}).modelo || modelo || '';
   const nsx = x => simp(x).replace(/ /g, '');
-  const mismoEquipo = (a, b) => (a.serie && b.serie) ? nsx(a.serie) === nsx(b.serie)
-    : !!(a.modelo || a.equipo) && !!(b.modelo || b.equipo) && nsx(modeloOf(a.marca || a.proveedor, a.modelo || a.equipo)) === nsx(modeloOf(b.marca || b.proveedor, b.modelo || b.equipo));
+  // N° de serie sin signos ni ceros adelante ("000430394" = "430394", "IQ: C16212" = "IQ C16212")
+  const nsz = x => nsx(x).replace(/^0+/, '');
+  // serie parecida: igual (nsz) o una es el final o el principio de la otra (4 caracteres o más). Usar solo con mismo cliente y modelo.
+  function serieParecida(a, b) {
+    const x = nsz(a), y = nsz(b); if (!x || !y) return false; if (x === y) return true;
+    const [c, l] = x.length < y.length ? [x, y] : [y, x];
+    return c.length >= 4 && (l.endsWith(c) || l.startsWith(c));
+  }
+  const mismoModelo = (a, b) => !!(a.modelo || a.equipo) && !!(b.modelo || b.equipo) && nsx(modeloOf(a.marca || a.proveedor, a.modelo || a.equipo)) === nsx(modeloOf(b.marca || b.proveedor, b.modelo || b.equipo));
+  const mismoEquipo = (a, b) => (a.serie && b.serie) ? (nsz(a.serie) === nsz(b.serie) || (serieParecida(a.serie, b.serie) && mismoModelo(a, b)))
+    : mismoModelo(a, b);
 
-  return { init: o => { idx = o.indice; eqs = o.equipos; }, norm, oficial, simp, toks, mismoCliente, codCliente, mismoCli, nombreCli, modeloOf, nsx, mismoEquipo };
+  return { init: o => { idx = o.indice; eqs = o.equipos; }, norm, oficial, simp, toks, mismoCliente, codCliente, mismoCli, nombreCli, modeloOf, nsx, nsz, serieParecida, mismoModelo, mismoEquipo };
 })();
