@@ -1,4 +1,4 @@
-// Pharmapp – datos de clientes, equipos y modelos (separado de app.js en v26; series parecidas en v27).
+// Pharmapp – datos de clientes, equipos y modelos (separado de app.js en v26; series parecidas en v27; listas de equipos y clientes en v29).
 // Reglas únicas para saber si dos nombres son el mismo cliente o el mismo equipo, y el nombre oficial del modelo.
 // app.js le pasa con Datos.init cómo leer el INDICE DE EQUIPOS y la lista de "Equipos en clientes".
 const Datos = (() => {
@@ -52,5 +52,69 @@ const Datos = (() => {
   const mismoEquipo = (a, b) => (a.serie && b.serie) ? (nsz(a.serie) === nsz(b.serie) || (serieParecida(a.serie, b.serie) && mismoModelo(a, b)))
     : mismoModelo(a, b);
 
-  return { init: o => { idx = o.indice; eqs = o.equipos; }, norm, oficial, simp, toks, mismoCliente, codCliente, mismoCli, nombreCli, modeloOf, nsx, nsz, serieParecida, mismoModelo, mismoEquipo };
+
+  // ---------- listas sin repetidos (v29: antes en app.js) ----------
+  // fuentes() la pone app.js con Datos.init: { equipos, hist, services, problemas, clientes } (las dos del medio son promesas)
+  let fuentes = async () => ({ equipos: [], hist: [], services: [], problemas: [], clientes: [] });
+  const anulada = h => /anulad/i.test(h.estado || '');
+  const retirado = e => /retirad|baja/i.test(e.estado || '');
+  async function equiposLista() {
+    const F = await fuentes();
+    const raw = [];
+    const add = (e, src) => {
+      if (!e.modelo) return;
+      const marca = e.proveedor || e.marca || '';
+      raw.push({ cliente: src === 'app' ? nombreCli(e) : (e.cliente || ''), localidad: e.localidad || '', marca, modelo: modeloOf(marca, e.modelo), serie: e.serie || '', estado: e.estado || '', src });
+    };
+    const ret = [];
+    for (const e of F.equipos) if (retirado(e)) add(e, 'ret'); else add(e, 'app');
+    for (const v of F.services) add(v, 'service');
+    for (const p of F.problemas) add(p, 'problema');
+    for (const h of F.hist) if (!anulada(h)) add(h, 'hist');
+    for (let i = raw.length - 1; i >= 0; i--) if (raw[i].src === 'ret') ret.push(raw.splice(i, 1)[0]);
+    // sin repetidos: misma serie (sin signos ni ceros adelante) = uno; serie acortada (final o principio de otra) del mismo cliente y modelo = uno, gana la completa;
+    // sin N° de serie se junta con el del mismo modelo y mismo cliente (aunque esté escrito distinto)
+    const mismoCM = (x, e) => nsx(x.modelo) === nsx(e.modelo) && (!e.cliente || !x.cliente || mismoCli(x.cliente, e.cliente));
+    const out = [];
+    for (const e of raw.filter(x => x.serie).concat(raw.filter(x => !x.serie))) {
+      const igual = e.serie ? (out.find(x => x.serie && nsz(x.serie) === nsz(e.serie)) || out.find(x => x.serie && serieParecida(x.serie, e.serie) && mismoCM(x, e)))
+        : out.find(x => mismoCM(x, e));
+      if (igual) {
+        if (e.serie && igual.src !== 'app' && nsz(e.serie).length > nsz(igual.serie).length) igual.serie = e.serie;
+        for (const k of ['localidad', 'marca', 'cliente']) if (!igual[k] && e[k]) igual[k] = e[k];
+        continue;
+      }
+      out.push(e);
+    }
+    // los retirados (estado "Retirado" en Equipos en clientes) no se ofrecen, ni lo cargado con esa serie
+    const esRet = e => ret.some(r => mismoCM(r, e) && (!r.serie || !e.serie || serieParecida(r.serie, e.serie)));
+    return out.filter(e => !esRet(e));
+  }
+  // serie acortada o mal escrita → la completa (la de Equipos en clientes, o la más larga conocida del mismo cliente y modelo)
+  async function serieOficial(v, all) {
+    if (!v.serie || !v.cliente) return v.serie || '';
+    all = all || await equiposLista();
+    const mod = nsx(modeloOf(v.marca || v.proveedor, v.modelo));
+    const m = all.find(e => e.serie && nsx(e.serie) !== nsx(v.serie) && serieParecida(e.serie, v.serie) && nsx(e.modelo) === mod && mismoCli(e.cliente, v.cliente));
+    return m && nsx(m.serie).length >= nsx(v.serie).length ? m.serie : v.serie;
+  }
+  // nombres de clientes de "Equipos en clientes" para sugerir al escribir
+  // todos los clientes conocidos, sin repetidos (mismo cliente escrito distinto = uno), con su localidad
+  async function clientesTodos() {
+    const F = await fuentes();
+    const out = [];
+    const add = (n, loc, fijo = false) => {
+      n = String(n || '').trim(); loc = String(loc || '').trim(); if (!n) return;
+      const x = out.find(o => mismoCli(o.nombre, n) && (!o.localidad || !loc || simp(o.localidad) === simp(loc) || (codCliente(o.nombre) && codCliente(o.nombre) === codCliente(n))));
+      if (x) { if (!x.localidad && loc) x.localidad = loc; if (!x.fijo && /[()]/.test(x.nombre) && !/[()]/.test(n)) x.nombre = n; return; }
+      out.push({ nombre: n, localidad: loc, fijo });
+    };
+    for (const o of F.clientes) add(o.nombre, o.localidad, true); // los de Pharmapp mandan
+    for (const e of F.equipos) add(nombreCli(e), e.localidad);
+    for (const v of F.services) add(v.cliente, v.localidad);
+    for (const p of F.problemas) add(p.cliente, p.localidad);
+    for (const h of F.hist) if (!anulada(h)) add(h.cliente, h.localidad);
+    return out;
+  }
+  return { init: o => { idx = o.indice; eqs = o.equipos; if (o.fuentes) fuentes = o.fuentes; }, retirado, anulada, equiposLista, serieOficial, clientesTodos, norm, oficial, simp, toks, mismoCliente, codCliente, mismoCli, nombreCli, modeloOf, nsx, nsz, serieParecida, mismoModelo, mismoEquipo };
 })();

@@ -1,9 +1,9 @@
 // Service worker: guarda la app en el celu para que funcione sin internet.
 // Con internet trae siempre la última versión (y la guarda); sin internet usa la guardada.
-const VERSION = 'pharmapp-v28';
+const VERSION = 'pharmapp-v29';
 const INBOX = 'pharmapp-compartido'; // lo que llega con "Compartir → Pharmapp" (v28)
 const FILES = [
-  './', 'index.html', 'styles.css', 'app.js', 'util.js', 'db.js', 'excel.js', 'drive.js', 'datos.js', 'visa.js',
+  './', 'index.html', 'styles.css', 'app.js', 'util.js', 'db.js', 'excel.js', 'drive.js', 'datos.js', 'visa.js', 'rendicion.js',
   'manifest.webmanifest', 'vendor/exceljs.min.js', 'vendor/jszip.min.js',
   'templates/rendicion.xlsx', 'templates/logo.jpeg',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png', 'icons/apple-touch-icon.png'
