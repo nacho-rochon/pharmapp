@@ -434,7 +434,7 @@
       <label>Medio de traslado</label><select id="tTras"><option value="">— elegir —</option>${U.TRASLADO_VIAJE.map(x => `<option ${x === t.traslado ? 'selected' : ''}>${x}</option>`).join('')}</select>
       <label>Cliente</label><input id="tCli" value="${E(t.cliente || '')}" placeholder="Tocá para ver los clientes del lugar">
       <div class="grid2"><div><label>Desde</label><input type="date" id="tDes" value="${E(t.desde)}"></div><div><label>Hasta</label><input type="date" id="tHas" value="${E(t.hasta || t.desde)}"></div></div>
-      <label>💳 Saldo VISA al salir ($)</label><input inputmode="decimal" id="tSal" placeholder="Ej: 333969,17" value="${t.saldoIda ?? ''}">
+      <label>💳 Saldo VISA al salir ($)</label><input inputmode="decimal" id="tSal" placeholder="Ej: 333969.17" value="${t.saldoIda ?? ''}">
       ${st ? `<div class="mute small">Completado con el saldo calculado (${E(st.A.txt)} menos los gastos con la VISA). Si en la tarjeta ves otro número, poné el real.</div>` : ''}
       <div class="btns"><button class="btn pri big" data-act="saveTrip" data-id="${t.id || ''}">Guardar viaje</button></div>`, box => {
       clientPicker(box, 'tCli', { loc: 'tLoc', multi: true });
@@ -503,7 +503,7 @@
       <div class="btns two"><button class="btn pri" data-act="addPhoto" data-cam="1">📷 Sacar foto del ticket</button><button class="btn" data-act="addPhoto">🖼️ Galería</button></div>
       <div class="thumbs" id="thumbs">${thumbsHTML(existing, [])}</div>
       <label>Concepto</label><div class="chips" id="xConc">${U.CONCEPTOS.map(c => `<button class="chip ${c[0] === e.concepto ? 'on' : ''}" data-act="pickChip" data-v="${c[0]}">${c[1]}</button>`).join('')}</div>
-      <label>Monto ($)</label><input inputmode="decimal" id="xMonto" placeholder="0,00" value="${e.monto != null ? String(e.monto).replace('.', ',') : ''}">
+      <label>Monto ($)</label><input inputmode="decimal" id="xMonto" placeholder="0.00" value="${e.monto != null ? String(e.monto) : ''}">
       <label>Medio de pago</label><div class="seg" id="xMedio"><button data-act="pickSeg" data-v="visa" class="${e.medio === 'visa' ? 'on' : ''}">💳 VISA empresa</button><button data-act="pickSeg" data-v="personal" class="${e.medio !== 'visa' ? 'on' : ''}">👛 Personal</button></div>
       <label>Fecha</label><input type="date" id="xFecha" value="${E(e.fecha)}">
       <label>Nota (opcional)</label><input id="xNota" value="${E(e.nota || '')}" placeholder="Ej: YPF Azul">
@@ -541,7 +541,7 @@
   function visaAjusteForm() {
     openSheet('Corregir saldo de la VISA', `
       <div class="mute">Anotá el saldo real que ves ahora (por ejemplo después de una recarga). Desde acá la app sigue restando los gastos nuevos con la VISA.</div>
-      <label>Saldo real ($)</label><input inputmode="decimal" id="vaSal" placeholder="Ej: 333969,17">
+      <label>Saldo real ($)</label><input inputmode="decimal" id="vaSal" placeholder="Ej: 333969.17">
       <label>Fecha</label><input type="date" id="vaFec" value="${U.today()}">
       <label>Nota (opcional)</label><input id="vaNota" placeholder="Ej: recarga de la empresa">
       <div class="btns"><button class="btn pri big" data-act="visaAjusteSave">Guardar saldo</button></div>`);
@@ -704,6 +704,21 @@
 
   // ---------- equipos por cliente (app "Equipos en clientes" + lo ya cargado) ----------
   // al abrir la app: corrige las series cortas de órdenes y problemas guardados (y si ya estaban en BASE COMUN, manda la corrección)
+  // v30: saldos VISA cargados con punto decimal que la versión vieja leyó como miles ("502880.43" → 50288043).
+  // Solo corrige el saldo al volver si dividido por 100 o por 10 da justo el saldo esperado.
+  async function corregirSaldos() {
+    let n = 0;
+    for (const t of await DB.all('trips')) {
+      if (t.saldoVuelta == null || t.saldoIda == null || t.importado) continue;
+      const ex = await DB.byIndex('expenses', 'tripId', t.id);
+      const visa = ex.filter(e => e.medio === 'visa').reduce((a, e) => a + (Number(e.monto) || 0), 0);
+      const aj = (await visaAjenos(t)).reduce((a, e) => a + (Number(e.monto) || 0), 0);
+      const esp = t.saldoIda - visa - aj, sv = Number(t.saldoVuelta);
+      if (Math.abs(sv - esp) <= 0.5) continue;
+      for (const f of [100, 10]) if (Math.abs(sv / f - esp) <= 0.5) { t.saldoVuelta = Math.round(sv / f * 100) / 100; await DB.put('trips', t); n++; break; }
+    }
+    return n;
+  }
   async function corregirSeries() {
     const all = await equiposLista(); let n = 0;
     for (const st of ['services', 'problemas']) for (const v of await DB.all(st)) {
@@ -1469,7 +1484,7 @@
       <button class="btn" data-act="importViajes">🧳 Importar viajes de service (2025–2026)</button>` : ''}</div></div>`;
     h += `<h2>Copia de seguridad</h2><div class="card"><div class="mute small">Todo se guarda en este celu. Además de Drive, podés bajar una copia de tus datos (sin fotos) o restaurarla en otro celu.</div>
       <div class="btns two"><button class="btn" data-act="exportJson">⬇️ Exportar datos</button><button class="btn" data-act="importJson">⬆️ Restaurar</button></div></div>
-      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v29 · funciona sin internet</div>`;
+      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v30 · funciona sin internet</div>`;
     return h;
   }
   async function importViajes() {
@@ -1895,6 +1910,7 @@
     Drive.onChange(paintPill);
     await loadIndice();
     await loadHist();
+    try { const n = await corregirSaldos(); if (n) setTimeout(() => toast(`Corregí ${n} saldo(s) VISA al volver mal leído(s)`, 4000), 1200); } catch (e) { console.warn(e); }
     try { const n = await corregirSeries(); if (n) setTimeout(() => toast(`Corregí ${n} N° de serie acortado(s) al completo`, 4000), 1500); } catch (e) { console.warn(e); }
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     if ('serviceWorker' in navigator && location.protocol !== 'file:') {

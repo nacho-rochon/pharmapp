@@ -75,7 +75,19 @@ const U = (() => {
   }
 
   const money = n => (n || 0).toLocaleString('es-AR', { style: 'currency', currency: 'ARS', minimumFractionDigits: 2 });
-  const num = v => { if (v === '' || v == null) return null; const n = Number(String(v).replace(/\./g, '').replace(',', '.')); return isNaN(n) ? null : n; };
+  // Montos: el punto es la coma decimal ("502880.43"). También acepta coma ("502880,43").
+  // Con los dos signos, el último es el decimal ("1.234,56" o "1,234.56"); si un signo se repite, son miles ("1.234.567").
+  const num = v => {
+    if (v === '' || v == null) return null;
+    if (typeof v === 'number') return isNaN(v) ? null : v;
+    let s = String(v).replace(/[\s$]/g, '');
+    if (!s) return null;
+    const p = s.lastIndexOf('.'), c = s.lastIndexOf(',');
+    if (p >= 0 && c >= 0) { const d = p > c ? '.' : ','; s = s.split(d === '.' ? ',' : '.').join(''); if (d === ',') s = s.replace(',', '.'); }
+    else if (c >= 0) s = (s.match(/,/g).length > 1) ? s.replace(/,/g, '') : s.replace(',', '.');
+    else if (p >= 0 && s.match(/\./g).length > 1) s = s.replace(/\./g, '');
+    const n = Number(s); return isNaN(n) ? null : n;
+  };
   const safe = s => String(s || '').replace(/[\\/:*?"<>|]+/g, '-').replace(/\s+/g, ' ').trim();
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
