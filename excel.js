@@ -279,11 +279,6 @@ const XL = (() => {
     if (esVisa) {
       ws.getCell('E31').value = trip.saldoIda ?? null;
       ws.getCell('E33').value = { formula: 'E31-E32', result: (trip.saldoIda || 0) - total };
-      if (trip.saldoVuelta != null) {
-        for (const c of ['B', 'C', 'D', 'E']) ws.getCell(`${c}34`).style = JSON.parse(JSON.stringify(ws.getCell(`${c}33`).style));
-        ws.getCell('B34').value = 'Saldo real al volver';
-        ws.getCell('E34').value = trip.saldoVuelta; ws.getCell('E34').numFmt = MON;
-      }
     } else {
       ws.getCell('B31').value = 'Total a reintegrar:';
       ws.getCell('E31').value = { formula: 'SUM(C22:J22)', result: total }; ws.getCell('E31').numFmt = MON;
