@@ -37,7 +37,26 @@ function Rendicion(d) {
     const { DB, U, XL, S, JSZip, openSheet, closeSheet, toast, ask, render, offerFile, xblob, photosOf, describePhoto, concNom, E, rendiciones, saveRendiciones, rlAplicar, tripName, visaDetalle, visaAjenos, visaAntesDe, tripLocal, detalleLocal, suma, $ } = d();
     const files = [], tr = await DB.all('trips');
     const grupos = {}; for (const e of list) (grupos[e.tripId || ''] = grupos[e.tripId || ''] || []).push(e);
-    for (const [tid, l] of Object.entries(grupos)) for (const medio of ['visa', 'personal']) {
+    // VISA en orden de fechas (v33): los gastos sin viaje se parten en tramos alrededor de cada viaje
+    // (antes del viaje / entre viajes / después), así cada planilla arranca con el saldo con que terminó la anterior.
+    const esV = e => e.medio === 'visa';
+    const vTrips = Object.keys(grupos).filter(Boolean).map(id => tr.find(x => x.id === id)).filter(t => t && grupos[t.id].some(esV))
+      .sort((a, b) => (a.desde || '').localeCompare(b.desde || '') || (a.saldoIdaTs || 0) - (b.saldoIdaTs || 0));
+    const desdeViaje = (e, t) => e.fecha > t.desde || (e.fecha === t.desde && (e.created || 0) >= (t.saldoIdaTs || 0));
+    const tramos = vTrips.map(() => []).concat([[]]);
+    for (const e of (grupos[''] || []).filter(esV)) { let i = 0; while (i < vTrips.length && desdeViaje(e, vTrips[i])) i++; tramos[i].push(e); }
+    const orden = [];
+    tramos.forEach((seg, i) => {
+      if (seg.length) {
+        const antes = vTrips[i - 1], prox = vTrips[i];
+        const lug = t => (t.localidad || t.motivo || 'viaje').trim();
+        const motivo = !vTrips.length ? null : antes && prox ? `Gastos sin viaje (entre viaje a ${lug(antes)} y viaje a ${lug(prox)})` : prox ? `Gastos sin viaje (antes del viaje a ${lug(prox)})` : `Gastos sin viaje (después del viaje a ${lug(antes)})`;
+        orden.push({ tid: '', medio: 'visa', l: seg, motivo });
+      }
+      if (vTrips[i]) orden.push({ tid: vTrips[i].id, medio: 'visa', l: grupos[vTrips[i].id] });
+    });
+    for (const [tid, l] of Object.entries(grupos)) if (l.some(e => !esV(e))) orden.push({ tid, medio: 'personal', l });
+    for (const { tid, medio, l, motivo } of orden) {
       const m = l.filter(e => (e.medio === 'visa') === (medio === 'visa')).map(e => Object.assign({}, e, { medio: medio === 'visa' ? 'visa' : e.medio }));
       if (!m.length) continue;
       if (tid) {
@@ -51,10 +70,14 @@ function Rendicion(d) {
         files.push({ r, carpeta: U.safe(`${t.desde} ${t.localidad || ''} - ${t.motivo || 'viaje'}`), ids: m.map(e => e.id), tid, medio, sinSaldo: medio === 'visa' && (tt.saldoIda == null || tt.saldoIda === '') ? tripName(t) : '' });
       } else {
         const sal = medio === 'visa' ? await visaAntesDe(m) : null;
-        const r = await XL.buildRendicion({ trip: tripLocal(m, sal), expenses: m.map(e => Object.assign({}, e, { medio })), medio, cfg: S.cfg, detalle: medio === 'visa' ? await detalleLocal(m) : null });
+        const tl = tripLocal(m, sal); if (motivo) tl.motivo = motivo;
+        const r = await XL.buildRendicion({ trip: tl, expenses: m.map(e => Object.assign({}, e, { medio })), medio, cfg: S.cfg, detalle: medio === 'visa' ? await detalleLocal(m) : null });
         files.push({ r, carpeta: 'Gastos sin viaje', ids: m.map(e => e.id), tid: '', medio, sinSaldo: medio === 'visa' && sal == null ? 'gastos sin viaje' : '' });
       }
     }
+    // si hay varias planillas VISA, se numeran en el orden en que se leen
+    const vf = files.filter(x => x.medio === 'visa');
+    if (vf.length > 1) vf.forEach((x, i) => { x.r.filename = `${i + 1} - ` + x.r.filename; });
     return files;
   }
   async function rendirGo() {
