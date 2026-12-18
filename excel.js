@@ -243,9 +243,48 @@ const XL = (() => {
     ws.getCell('G4').value = U.excelDate(trip.hasta || trip.desde);
     if (trip.traslado) { ws.getCell('B5').value = 'Medio de traslado:'; ws.getCell('C5').value = trip.traslado; ws.getCell('C5').font = { bold: true }; }
 
+    let extraCols = false;
+    if (trip.sinViaje) {
+      // Gastos sin viaje: una fila por gasto (detalle | fecha | importe) en lugar de los conceptos fijos
+      const L = list.slice().sort((a, b) => (a.fecha || '').localeCompare(b.fecha || '') || (a.created || 0) - (b.created || 0));
+      const nomDe = e => (e.nota || '').trim() || (U.CONCEPTOS.find(c => c[0] === e.concepto) || [, 'Otros'])[1];
+      const MAXF = 12; // filas 10 a 21 de la planilla oficial
+      const filas = L.length > MAXF ? L.slice(0, MAXF - 1) : L;
+      const resto = L.length > MAXF ? L.slice(MAXF - 1) : [];
+      ws.getCell('B9').value = 'Detalle'; ws.getCell('C9').value = 'Fecha'; ws.getCell('D9').value = 'Importe';
+      for (let c = 5; c <= 10; c++) ws.getRow(9).getCell(c).value = null;
+      for (let r = 10; r <= 21; r++) for (let c = 2; c <= 10; c++) ws.getRow(r).getCell(c).value = null;
+      // la regla de la planilla que pinta de rojo "Est. Servicio" (fila 15) mayor a 300 no aplica acá
+      ws.conditionalFormattings = (ws.conditionalFormattings || []).filter(cf => !/15/.test(cf.ref || ''));
+      const fmt = (cell, numFmt, extra) => { cell.style = Object.assign(JSON.parse(JSON.stringify(cell.style || {})), { numFmt }, extra || {}); };
+      filas.forEach((e, i) => {
+        const r = ws.getRow(10 + i);
+        r.getCell(2).value = nomDe(e);
+        r.getCell(3).value = U.excelDate(e.fecha); fmt(r.getCell(3), 'dd/mm/yy', { alignment: { horizontal: 'center' } });
+        r.getCell(4).value = Math.round((Number(e.monto) || 0) * 100) / 100; fmt(r.getCell(4), MON);
+      });
+      if (resto.length) {
+        const r = ws.getRow(21);
+        r.getCell(2).value = `Resto: ${resto.length} gastos (ver hoja "Detalle de gastos")`;
+        r.getCell(4).value = Math.round(resto.reduce((a, e) => a + (Number(e.monto) || 0), 0) * 100) / 100; fmt(r.getCell(4), MON);
+        const dg = wb.addWorksheet('Detalle de gastos');
+        dg.columns = [{ width: 50 }, { width: 12 }, { width: 16 }];
+        const h = dg.getRow(1); ['Detalle', 'Fecha', 'Importe'].forEach((t, i) => { const c = h.getCell(i + 1); c.value = t; c.font = { bold: true }; });
+        L.forEach((e, i) => {
+          const r2 = dg.getRow(2 + i);
+          r2.getCell(1).value = nomDe(e);
+          r2.getCell(2).value = U.excelDate(e.fecha); r2.getCell(2).numFmt = 'dd/mm/yy';
+          r2.getCell(3).value = Math.round((Number(e.monto) || 0) * 100) / 100; r2.getCell(3).numFmt = MON;
+        });
+        const rt = dg.getRow(2 + L.length); rt.getCell(1).value = 'Total'; rt.getCell(1).font = { bold: true };
+        rt.getCell(3).value = { formula: `SUM(C2:C${1 + L.length})` }; rt.getCell(3).numFmt = MON; rt.getCell(3).font = { bold: true };
+      }
+      for (let c = 3; c <= 10; c++) ws.getRow(22).getCell(c).value = null;
+      ws.getCell('D22').value = { formula: 'SUM(D10:D21)' }; fmt(ws.getCell('D22'), MON);
+    } else {
     let fechas = [...new Set(list.map(e => e.fecha))].sort();
     if (!fechas.length) fechas = [trip.desde];
-    const extraCols = fechas.length > 8;
+    extraCols = fechas.length > 8;
     if (extraCols) fechas = fechas.slice(0, 7).concat(['resto']);
     const colOf = {};
     fechas.forEach((f, i) => {
@@ -273,6 +312,7 @@ const XL = (() => {
       if (c > 6) cell.style = JSON.parse(JSON.stringify(f22));
       cell.value = { formula: `SUM(${L(c)}10:${L(c)}21)` };
       cell.numFmt = MON;
+    }
     }
     const total = list.reduce((a, e) => a + (Number(e.monto) || 0), 0);
     ws.getCell('E32').value = { formula: 'SUM(C22:J22)', result: total };

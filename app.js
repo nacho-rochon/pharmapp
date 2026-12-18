@@ -506,7 +506,7 @@
       <label>Monto ($)</label><input inputmode="decimal" id="xMonto" placeholder="0.00" value="${e.monto != null ? String(e.monto) : ''}">
       <label>Medio de pago</label><div class="seg" id="xMedio"><button data-act="pickSeg" data-v="visa" class="${e.medio === 'visa' ? 'on' : ''}">💳 VISA empresa</button><button data-act="pickSeg" data-v="personal" class="${e.medio !== 'visa' ? 'on' : ''}">👛 Personal</button></div>
       <label>Fecha</label><input type="date" id="xFecha" value="${E(e.fecha)}">
-      <label>Nota (opcional)</label><input id="xNota" value="${E(e.nota || '')}" placeholder="Ej: YPF Azul">
+      <label>Detalle (opcional)</label><input id="xNota" value="${E(e.nota || '')}" placeholder="Ej: YPF Azul">
       ${e.rendido ? `<div class="banner ok" style="margin-top:12px">✅ Rendido el ${U.ddmmyy(e.rendido)}${e.rendicion ? ' (rendición N° ' + E(String(e.rendicion).replace('R-', '')) + ')' : ''}. <a href="#" data-act="desmarcarGasto" data-id="${e.id}">Desmarcar para volver a rendirlo</a></div>` : ''}
       <div class="btns"><button class="btn pri big" data-act="saveExpense" data-id="${e.id || ''}" data-trip="${t ? t.id : ''}">Guardar gasto</button>
       ${!t && !e.rendido ? `<button class="btn" data-act="saveExpense" data-id="${e.id || ''}" data-trip="" data-rendir="1">📊 Guardar y rendir este gasto ahora</button>` : ''}
@@ -549,7 +549,7 @@
   // ---------- rendición de gastos sin viaje ----------
   function tripLocal(list, saldoAntes) {
     const f = list.map(e => e.fecha).sort();
-    return { motivo: list.length === 1 && list[0].nota ? list[0].nota : 'Gastos sin viaje', localidad: S.cfg.sucursal || 'Bahia Blanca', desde: f[0] || U.today(), hasta: f[f.length - 1] || U.today(), presentacion: U.today(), saldoIda: saldoAntes ?? null };
+    return { sinViaje: true, motivo: list.length === 1 && list[0].nota ? list[0].nota : 'Gastos sin viaje', localidad: S.cfg.sucursal || 'Bahia Blanca', desde: f[0] || U.today(), hasta: f[f.length - 1] || U.today(), presentacion: U.today(), saldoIda: saldoAntes ?? null };
   }
   function rlAplicar() {
     const d = val('rlDes'), h = val('rlHas');
@@ -1484,7 +1484,7 @@
       <button class="btn" data-act="importViajes">🧳 Importar viajes de service (2025–2026)</button>` : ''}</div></div>`;
     h += `<h2>Copia de seguridad</h2><div class="card"><div class="mute small">Todo se guarda en este celu. Además de Drive, podés bajar una copia de tus datos (sin fotos) o restaurarla en otro celu.</div>
       <div class="btns two"><button class="btn" data-act="exportJson">⬇️ Exportar datos</button><button class="btn" data-act="importJson">⬆️ Restaurar</button></div></div>
-      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v31 · funciona sin internet</div>`;
+      <div class="mute small" style="text-align:center;margin:16px 0">Pharmapp v32 · funciona sin internet</div>`;
     return h;
   }
   async function importViajes() {
